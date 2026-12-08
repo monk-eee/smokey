@@ -421,8 +421,7 @@ pub(super) fn flatten(suite: &Suite, spec: StepSpec) -> Result<StepSpec, SmokeyE
         return Ok(spec);
     };
     let widget = suite
-        .widgets
-        .get(&name)
+        .widget(&name)
         .ok_or_else(|| SmokeyError::Template(format!("unknown widget '{name}'")))?;
     if let Some(unknown) = spec
         .with

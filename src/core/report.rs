@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::assert::{AssertionFailure, AssertionResult};
+use super::include::IncludedFile;
 use super::redact::{Redactor, xml_escape};
 use super::schema::SUITE_API_VERSION;
 
@@ -113,6 +114,8 @@ pub struct SuiteReport {
     pub scenarios: Vec<ScenarioReport>,
     pub smokey_version: String,
     pub suite_sha256: Option<String>,
+    /// Resolved `include:` fragments in declared order (empty for single-file suites).
+    pub included_files: Vec<IncludedFile>,
     /// Unix epoch milliseconds when the run started.
     pub started_at_ms: u64,
     /// Endpoint name -> origin (`scheme://host:port`); scrubbed again at render time.

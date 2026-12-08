@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::assert::{AssertionFailure, AssertionResult};
+use super::include::IncludedFile;
 use super::redact::Redactor;
 use super::report::{
     AttemptTrace, FailureContext, Outcome, ScenarioReport, StepReport, SuiteReport,
@@ -24,6 +25,9 @@ struct Proof<'a> {
     smokey_version: &'a str,
     suite_name: &'a str,
     suite_sha256: Option<&'a str>,
+    /// Omitted for single-file suites so their receipts are unchanged.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    included_files: &'a [IncludedFile],
     profile: &'a str,
     endpoints: &'a BTreeMap<String, String>,
     started_at_ms: u64,
@@ -122,6 +126,7 @@ pub fn render_proof_json(report: &SuiteReport, redactor: &Redactor) -> Result<St
         smokey_version: &report.smokey_version,
         suite_name: &report.suite,
         suite_sha256: report.suite_sha256.as_deref(),
+        included_files: &report.included_files,
         profile: &report.profile,
         endpoints: &report.endpoints,
         started_at_ms: report.started_at_ms,

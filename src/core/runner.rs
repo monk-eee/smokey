@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::assert::AssertionFailure;
 use super::expand::{ExpandedScenario, ExpandedSuite, ResolvedStep, Scope, StepOutputs};
+use super::include::IncludedFile;
 use super::redact::Redactor;
 use super::report::{Outcome, ScenarioReport, StepReport, SuiteReport};
 use super::step::{millis, run_step, url_target};
@@ -30,6 +31,8 @@ pub struct RunOptions {
     pub shuffle_seed: Option<u64>,
     /// SHA-256 of the suite source, recorded in proof receipts.
     pub suite_sha256: Option<String>,
+    /// Per-file digests of resolved `include:` fragments, recorded in proof receipts.
+    pub included_files: Vec<IncludedFile>,
     pub smokey_version: String,
 }
 
@@ -40,6 +43,7 @@ impl Default for RunOptions {
             tags: Vec::new(),
             shuffle_seed: None,
             suite_sha256: None,
+            included_files: Vec::new(),
             smokey_version: env!("CARGO_PKG_VERSION").to_string(),
         }
     }
@@ -186,6 +190,7 @@ async fn execute(
         scenarios: scenarios.into_iter().map(|(_, report)| report).collect(),
         smokey_version: options.smokey_version.clone(),
         suite_sha256: options.suite_sha256.clone(),
+        included_files: options.included_files.clone(),
         started_at_ms,
         endpoints: suite
             .endpoints

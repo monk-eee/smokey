@@ -4,7 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
-use smokey::core::{parse_suite, validate_all_profiles};
+use smokey::core::builtins::BUILTIN_WIDGETS_YAML;
+use smokey::core::{builtin_widgets, list_suite, parse_suite, validate_all_profiles};
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -118,4 +119,25 @@ fn every_documented_suite_snippet_is_canonical() {
             }
         }
     }
+}
+
+/// ADR-0007: every built-in widget body also validates as a local widget through `parse_suite()`.
+#[test]
+fn every_builtin_widget_is_canonical() {
+    let local = BUILTIN_WIDGETS_YAML
+        .replace("kind: SuiteFragment", "kind: Suite\nname: builtins")
+        .replace("  smokey-", "  builtin-");
+    let mut yaml = format!(
+        "{local}profiles:\n  local:\n    endpoints: {{ api: http://127.0.0.1:9 }}\nscenarios:\n"
+    );
+    for name in builtin_widgets().keys() {
+        let local_name = name.replacen("smokey-", "builtin-", 1);
+        yaml.push_str(&format!(
+            "  - id: {local_name}\n    use: {local_name}\n    with: {{ endpoint: api, path: /p }}\n"
+        ));
+    }
+    assert_canonical("built-in widgets", &yaml);
+    let suite = parse_suite(&yaml).expect("built-ins parse");
+    assert_eq!(suite.widgets.len(), builtin_widgets().len());
+    list_suite(&suite, Some("local")).expect("built-ins expand");
 }
