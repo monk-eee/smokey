@@ -89,12 +89,25 @@ pub struct ResolvedProfile {
     pub retries: RetryPolicy,
     pub headers: BTreeMap<String, String>,
     pub fstop: Option<FstopConfig>,
+    /// Named base URLs: `defaults.endpoints` < profile `endpoints` < [`Self::with_endpoints`].
+    pub endpoints: BTreeMap<String, String>,
+    pub fixtures: BTreeMap<String, Value>,
+    /// Whether suite `setup`/`teardown` run for this profile.
+    pub run_setup: bool,
 }
 
 impl ResolvedProfile {
     /// Builds a redactor registering every resolved secret.
     pub fn redactor(&self) -> Redactor {
         Redactor::new(self.secrets.values())
+    }
+
+    /// Overlays runtime-discovered endpoints (e.g. from FSTOP), replacing same-named entries.
+    #[must_use]
+    pub fn with_endpoints(mut self, extra: &BTreeMap<String, String>) -> Self {
+        self.endpoints
+            .extend(extra.iter().map(|(name, url)| (name.clone(), url.clone())));
+        self
     }
 }
 
@@ -122,6 +135,8 @@ pub fn resolve_profile(
     }
     let mut vars = suite.defaults.vars.clone();
     vars.extend(profile.vars.clone());
+    let mut endpoints = suite.defaults.endpoints.clone();
+    endpoints.extend(profile.endpoints.clone());
     Ok(ResolvedProfile {
         name: name.to_string(),
         vars,
@@ -136,6 +151,9 @@ pub fn resolve_profile(
             .unwrap_or_default(),
         headers: suite.defaults.headers.clone(),
         fstop: profile.fstop.clone(),
+        endpoints,
+        fixtures: profile.fixtures.clone(),
+        run_setup: profile.run_setup.unwrap_or(true),
     })
 }
 

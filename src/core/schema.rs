@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::jsonpath::JsonPath;
+use super::lenient;
 use super::redact::parse_secret_ref;
 use crate::driver::{FstopConfig, HttpAuth, HttpMethod, McpTransport};
 use crate::error::SmokeyError;
@@ -91,6 +92,15 @@ pub struct Suite {
     pub profiles: BTreeMap<String, Profile>,
     #[serde(default)]
     pub widgets: BTreeMap<String, Widget>,
+    /// Variables every profile must bind (checked by `validate_all_profiles`).
+    #[serde(default, rename = "require_vars")]
+    pub require_vars: Vec<String>,
+    /// Steps run once before scenarios; outputs are read-only `{{ setup.<id>.<var> }}`.
+    #[serde(default)]
+    pub setup: Vec<StepSpec>,
+    /// Best-effort steps run once after scenarios, even when scenarios fail.
+    #[serde(default)]
+    pub teardown: Vec<StepSpec>,
     pub scenarios: Vec<Scenario>,
 }
 
@@ -106,6 +116,8 @@ pub struct Defaults {
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub vars: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub endpoints: BTreeMap<String, String>,
 }
 
 /// Named environment profile.
@@ -123,6 +135,39 @@ pub struct Profile {
     pub retries: Option<RetryPolicy>,
     #[serde(default)]
     pub fstop: Option<FstopConfig>,
+    /// Named base URLs (`api: http://127.0.0.1:8080`) layered over `defaults.endpoints`.
+    #[serde(default)]
+    pub endpoints: BTreeMap<String, String>,
+    /// Typed per-profile test data referenced as `{{ fixture.<name> }}`.
+    #[serde(default)]
+    pub fixtures: BTreeMap<String, Value>,
+    /// `false` skips suite `setup` and `teardown` (e.g. read-only production profiles).
+    #[serde(default)]
+    pub run_setup: Option<bool>,
+    /// Replaces the suite-level `setup` steps for this profile.
+    #[serde(default)]
+    pub setup: Option<Vec<StepSpec>>,
+}
+
+/// Bounded declarative polling: re-run a step every `interval_ms` until its
+/// expectations pass or `timeout_ms` elapses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PollPolicy {
+    pub interval_ms: u64,
+    pub timeout_ms: u64,
+}
+
+impl PollPolicy {
+    fn validate(&self) -> Result<(), String> {
+        if self.interval_ms == 0 || self.timeout_ms == 0 {
+            return Err("poll.interval_ms and poll.timeout_ms must be greater than 0".into());
+        }
+        if self.interval_ms > self.timeout_ms {
+            return Err("poll.interval_ms cannot exceed poll.timeout_ms".into());
+        }
+        Ok(())
+    }
 }
 
 /// Retry policy: total `attempts` (>= 1) with a fixed `backoff_ms` between attempts.
@@ -273,6 +318,8 @@ pub struct StepSpec {
     pub retries: Option<RetryPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<PollPolicy>,
 }
 
 impl StepSpec {
@@ -305,16 +352,57 @@ impl StepSpec {
         }
         check_idents("with parameter", self.with.keys())?;
         check_idents("extract variable", self.extract.keys())?;
-        if let Some(http) = &self.http
-            && http.body.is_some()
-            && http.json.is_some()
-        {
-            return Err("http step cannot set both `body` and `json`".into());
+        if let Some(http) = &self.http {
+            let endpoint = http.endpoint.as_deref();
+            check_target(
+                "http",
+                http.url.is_some(),
+                "url",
+                endpoint,
+                http.path.is_some(),
+            )?;
+            if http.body.is_some() && http.json.is_some() {
+                return Err("http step cannot set both `body` and `json`".into());
+            }
+        }
+        if let Some(mcp) = &self.mcp {
+            let (explicit, endpoint) = (mcp.transport.is_some(), mcp.endpoint.as_deref());
+            check_target("mcp", explicit, "transport", endpoint, mcp.path.is_some())?;
         }
         if let Some(retries) = &self.retries {
             retries.validate()?;
         }
+        if let Some(poll) = &self.poll {
+            poll.validate()?;
+            if self.retries.is_some() {
+                return Err("a step cannot declare both `poll` and `retries`".into());
+            }
+        }
         self.expect.as_ref().map_or(Ok(()), Expect::validate)
+    }
+}
+
+/// Exactly one of the explicit target (`url`/`transport`) or a named `endpoint`; `path` needs `endpoint`.
+fn check_target(
+    kind: &str,
+    explicit: bool,
+    field: &str,
+    endpoint: Option<&str>,
+    has_path: bool,
+) -> Result<(), String> {
+    if explicit == endpoint.is_some() {
+        return Err(format!(
+            "{kind} step must declare exactly one of `{field}` or `endpoint`"
+        ));
+    }
+    if has_path && endpoint.is_none() {
+        return Err(format!("{kind} step `path` requires `endpoint`"));
+    }
+    match endpoint {
+        Some(name) if !name.contains("{{") && !is_ident(name) => Err(format!(
+            "{kind} endpoint '{name}' must name a profile endpoint ([A-Za-z0-9_][A-Za-z0-9_-]*)"
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -346,8 +434,26 @@ fn default_method() -> HttpMethod {
 pub struct HttpSpec {
     #[serde(default = "default_method")]
     pub method: HttpMethod,
-    #[serde(deserialize_with = "lenient::string")]
-    pub url: String,
+    #[serde(
+        default,
+        deserialize_with = "lenient::opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub url: Option<String>,
+    /// Named profile endpoint used as the base URL (alternative to `url`).
+    #[serde(
+        default,
+        deserialize_with = "lenient::opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub endpoint: Option<String>,
+    /// Path appended to `endpoint`.
+    #[serde(
+        default,
+        deserialize_with = "lenient::opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub path: Option<String>,
     #[serde(
         default,
         deserialize_with = "lenient::map",
@@ -378,7 +484,22 @@ pub struct HttpSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpSpec {
-    pub transport: McpTransport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<McpTransport>,
+    /// Named profile endpoint for Streamable HTTP (alternative to `transport`).
+    #[serde(
+        default,
+        deserialize_with = "lenient::opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub endpoint: Option<String>,
+    /// Path appended to `endpoint` (e.g. `/mcp`).
+    #[serde(
+        default,
+        deserialize_with = "lenient::opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub path: Option<String>,
     #[serde(deserialize_with = "lenient::string")]
     pub method: String,
     #[serde(
@@ -650,16 +771,23 @@ impl Suite {
                 .map_err(|err| format!("defaults: {err}"))?;
         }
         check_idents("default variable", self.defaults.vars.keys())?;
+        check_idents("default endpoint", self.defaults.endpoints.keys())?;
+        check_idents("required variable", self.require_vars.iter())?;
         for (name, profile) in &self.profiles {
             let ctx = |err: String| format!("profile '{name}': {err}");
             check_idents("profile name", [name]).map_err(ctx)?;
             check_idents("variable", profile.vars.keys()).map_err(ctx)?;
             check_idents("secret", profile.secrets.keys()).map_err(ctx)?;
+            check_idents("endpoint", profile.endpoints.keys()).map_err(ctx)?;
+            check_idents("fixture", profile.fixtures.keys()).map_err(ctx)?;
             for (secret, spec) in &profile.secrets {
                 parse_secret_ref(spec).map_err(|err| ctx(format!("secret '{secret}': {err}")))?;
             }
             if let Some(retries) = &profile.retries {
                 retries.validate().map_err(ctx)?;
+            }
+            if let Some(setup) = &profile.setup {
+                validate_chain(&format!("profile '{name}' setup"), setup, &self.widgets)?;
             }
         }
         for (name, widget) in &self.widgets {
@@ -674,6 +802,8 @@ impl Suite {
         if self.scenarios.is_empty() {
             return Err("suite must declare at least one scenario".into());
         }
+        validate_chain("setup", &self.setup, &self.widgets)?;
+        validate_chain("teardown", &self.teardown, &self.widgets)?;
         let mut scenario_ids = BTreeSet::new();
         for scenario in &self.scenarios {
             validate_scenario(scenario, &self.widgets)?;
@@ -709,13 +839,27 @@ fn validate_scenario(
             ));
         }
     }
+    let label = format!("scenario '{id}'");
+    validate_chain(
+        &label,
+        scenario.steps.iter().chain(&scenario.finally),
+        widgets,
+    )
+}
+
+/// Validates an ordered chain whose steps each need a unique identifier.
+fn validate_chain<'a>(
+    label: &str,
+    steps: impl IntoIterator<Item = &'a StepSpec>,
+    widgets: &BTreeMap<String, Widget>,
+) -> Result<(), String> {
     let mut step_ids = BTreeSet::new();
-    for step in scenario.steps.iter().chain(scenario.finally.as_ref()) {
+    for step in steps {
         let step_id = step
             .id
             .as_deref()
-            .ok_or_else(|| format!("scenario '{id}': every chained step needs an `id`"))?;
-        let ctx = |err: String| format!("scenario '{id}' step '{step_id}': {err}");
+            .ok_or_else(|| format!("{label}: every chained step needs an `id`"))?;
+        let ctx = |err: String| format!("{label} step '{step_id}': {err}");
         if !is_ident(step_id) {
             return Err(ctx("step id must match [A-Za-z0-9_][A-Za-z0-9_-]*".into()));
         }
@@ -725,51 +869,6 @@ fn validate_scenario(
         step.validate(widgets).map_err(ctx)?;
     }
     Ok(())
-}
-
-/// Scalar-tolerant string deserializers so YAML `8080` or `true` work where text is expected.
-mod lenient {
-    use std::collections::BTreeMap;
-
-    use serde::de::Error;
-    use serde::{Deserialize, Deserializer};
-    use serde_json::Value;
-
-    fn scalar<E: Error>(value: Value) -> Result<String, E> {
-        match value {
-            Value::String(text) => Ok(text),
-            Value::Number(number) => Ok(number.to_string()),
-            Value::Bool(flag) => Ok(flag.to_string()),
-            other => Err(E::custom(format!(
-                "expected a string or scalar, found {other}"
-            ))),
-        }
-    }
-
-    pub fn string<'de, D: Deserializer<'de>>(de: D) -> Result<String, D::Error> {
-        scalar(Value::deserialize(de)?)
-    }
-
-    pub fn opt_string<'de, D: Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
-        match Value::deserialize(de)? {
-            Value::Null => Ok(None),
-            value => scalar(value).map(Some),
-        }
-    }
-
-    pub fn vec<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<String>, D::Error> {
-        Vec::<Value>::deserialize(de)?
-            .into_iter()
-            .map(scalar)
-            .collect()
-    }
-
-    pub fn map<'de, D: Deserializer<'de>>(de: D) -> Result<BTreeMap<String, String>, D::Error> {
-        BTreeMap::<String, Value>::deserialize(de)?
-            .into_iter()
-            .map(|(key, value)| scalar(value).map(|text| (key, text)))
-            .collect()
-    }
 }
 
 #[cfg(test)]

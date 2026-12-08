@@ -78,36 +78,65 @@ fn show_json(value: Option<&Value>) -> String {
     value.map_or_else(|| MISSING.to_string(), Value::to_string)
 }
 
+/// Outcome of one configured check, passing or failing (used by proof receipts).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AssertionResult {
+    pub check: String,
+    pub passed: bool,
+    pub expected: String,
+    pub observed: String,
+}
+
 /// Evaluates every configured check, returning all failures (empty means pass).
 pub fn evaluate(expect: &Expect, response: &StepResponse) -> Vec<AssertionFailure> {
-    let mut failures = Vec::new();
-    let mut fail = |check: String, expected: String, observed: String| {
-        failures.push(AssertionFailure::new(check, expected, observed));
+    evaluate_all(expect, response)
+        .into_iter()
+        .filter(|result| !result.passed)
+        .map(|result| AssertionFailure::new(result.check, result.expected, result.observed))
+        .collect()
+}
+
+fn shown<T: ToString>(value: Option<T>) -> String {
+    value.map_or_else(|| MISSING.to_string(), |value| value.to_string())
+}
+
+/// Evaluates every configured check in a stable order, recording passes and failures.
+pub fn evaluate_all(expect: &Expect, response: &StepResponse) -> Vec<AssertionResult> {
+    let mut results = Vec::new();
+    let mut record = |check: String, passed: bool, expected: String, observed: String| {
+        results.push(AssertionResult {
+            check,
+            passed,
+            expected,
+            observed,
+        });
     };
     let json = response_json(response);
     let json = json.as_deref();
+    let found = |ok: bool, text: &str| if ok { "found".to_string() } else { quote(text) };
 
-    if let Some(status) = &expect.status
-        && !response.status.is_some_and(|code| status.accepts(code))
-    {
-        let observed = response
-            .status
-            .map_or(MISSING.to_string(), |c| c.to_string());
-        fail("status".into(), status.to_string(), observed);
+    if let Some(status) = &expect.status {
+        let ok = response.status.is_some_and(|code| status.accepts(code));
+        record(
+            "status".into(),
+            ok,
+            status.to_string(),
+            shown(response.status),
+        );
     }
-    if let Some(code) = expect.exit_code
-        && response.exit_code != Some(code)
-    {
-        let observed = response
-            .exit_code
-            .map_or(MISSING.to_string(), |c| c.to_string());
-        fail("exit_code".into(), code.to_string(), observed);
+    if let Some(code) = expect.exit_code {
+        let ok = response.exit_code == Some(code);
+        record(
+            "exit_code".into(),
+            ok,
+            code.to_string(),
+            shown(response.exit_code),
+        );
     }
     for (name, rule) in &expect.headers {
         let actual = header(response, name);
-        if let Some(expected) = header_mismatch(rule, actual) {
-            fail(format!("header:{name}"), expected, show(actual));
-        }
+        let (ok, expected) = header_check(rule, actual);
+        record(format!("header:{name}"), ok, expected, show(actual));
     }
     if let Some(media) = &expect.content_type {
         let actual = header(response, "content-type");
@@ -117,84 +146,92 @@ pub fn evaluate(expect: &Expect, response: &StepResponse) -> Vec<AssertionFailur
                 .to_ascii_lowercase()
                 .starts_with(&media.trim().to_ascii_lowercase())
         });
-        if !ok {
-            fail(
-                "content_type".into(),
-                format!("prefix {}", quote(media)),
-                show(actual),
-            );
-        }
+        let expected = format!("prefix {}", quote(media));
+        record("content_type".into(), ok, expected, show(actual));
     }
     for path in &expect.json_paths_present {
+        let check = format!("json_paths_present:{path}");
         match select(json, path) {
-            Ok(Some(_)) => {}
-            Ok(None) => fail(
-                format!("json_paths_present:{path}"),
+            Ok(actual) => record(
+                check,
+                actual.is_some(),
                 "present".into(),
-                MISSING.into(),
+                show_json(actual.as_ref()),
             ),
-            Err(err) => fail(
-                format!("json_paths_present:{path}"),
-                "valid path".into(),
-                err,
-            ),
+            Err(err) => record(check, false, "valid path".into(), err),
         }
     }
     for (path, expected) in &expect.json_equals {
+        let check = format!("json_equals:{path}");
         match select(json, path) {
-            Ok(actual) if actual.as_ref() == Some(expected) => {}
-            Ok(actual) => fail(
-                format!("json_equals:{path}"),
+            Ok(actual) => record(
+                check,
+                actual.as_ref() == Some(expected),
                 expected.to_string(),
                 show_json(actual.as_ref()),
             ),
-            Err(err) => fail(format!("json_equals:{path}"), "valid path".into(), err),
+            Err(err) => record(check, false, "valid path".into(), err),
         }
     }
     for (path, expected) in &expect.json_contains {
+        let check = format!("json_contains:{path}");
         match select(json, path) {
-            Ok(Some(actual)) if json_contains(&actual, expected) => {}
-            Ok(actual) => fail(
-                format!("json_contains:{path}"),
+            Ok(actual) => record(
+                check,
+                actual
+                    .as_ref()
+                    .is_some_and(|actual| json_contains(actual, expected)),
                 format!("contains {expected}"),
                 show_json(actual.as_ref()),
             ),
-            Err(err) => fail(format!("json_contains:{path}"), "valid path".into(), err),
+            Err(err) => record(check, false, "valid path".into(), err),
         }
     }
-    if let Some(needle) = &expect.body_contains
-        && !response.body.contains(needle.as_str())
-    {
-        fail("body_contains".into(), quote(needle), quote(&response.body));
+    if let Some(needle) = &expect.body_contains {
+        let ok = response.body.contains(needle.as_str());
+        record(
+            "body_contains".into(),
+            ok,
+            quote(needle),
+            found(ok, &response.body),
+        );
     }
     if let Some(pattern) = &expect.body_matches {
         match Regex::new(pattern) {
-            Ok(re) if re.is_match(&response.body) => {}
-            Ok(_) => fail(
+            Ok(re) => {
+                let ok = re.is_match(&response.body);
+                let observed = if ok {
+                    "matched".to_string()
+                } else {
+                    quote(&response.body)
+                };
+                record("body_matches".into(), ok, format!("/{pattern}/"), observed);
+            }
+            Err(err) => record(
                 "body_matches".into(),
-                format!("/{pattern}/"),
-                quote(&response.body),
+                false,
+                "valid regex".into(),
+                err.to_string(),
             ),
-            Err(err) => fail("body_matches".into(), "valid regex".into(), err.to_string()),
         }
     }
-    if let Some(empty) = expect.stderr_empty
-        && response.stderr.trim().is_empty() != empty
-    {
+    if let Some(empty) = expect.stderr_empty {
+        let ok = response.stderr.trim().is_empty() == empty;
         let expected = if empty { "empty" } else { "non-empty" };
-        fail(
+        record(
             "stderr_empty".into(),
+            ok,
             expected.into(),
             quote(&response.stderr),
         );
     }
-    if let Some(needle) = &expect.stderr_contains
-        && !response.stderr.contains(needle.as_str())
-    {
-        fail(
+    if let Some(needle) = &expect.stderr_contains {
+        let ok = response.stderr.contains(needle.as_str());
+        record(
             "stderr_contains".into(),
+            ok,
             quote(needle),
-            quote(&response.stderr),
+            found(ok, &response.stderr),
         );
     }
     if let Some(outcome) = expect.jsonrpc {
@@ -208,53 +245,55 @@ pub fn evaluate(expect: &Expect, response: &StepResponse) -> Vec<AssertionFailur
             JsonRpcOutcome::Result => "result",
             JsonRpcOutcome::Error => "error",
         };
-        if observed != expected {
-            fail("jsonrpc".into(), expected.into(), observed.into());
-        }
+        record(
+            "jsonrpc".into(),
+            observed == expected,
+            expected.into(),
+            observed.into(),
+        );
     }
-    if let Some(max) = expect.max_latency_ms
-        && response.latency_ms > max
-    {
-        fail(
+    if let Some(max) = expect.max_latency_ms {
+        record(
             "max_latency_ms".into(),
+            response.latency_ms <= max,
             format!("<= {max} ms"),
             format!("{} ms", response.latency_ms),
         );
     }
-    failures
+    results
 }
 
-/// Returns the expected description when `actual` violates `rule`.
-fn header_mismatch(rule: &HeaderExpect, actual: Option<&str>) -> Option<String> {
-    match rule {
+/// Returns whether `actual` satisfies `rule`, plus the expectation (first violated part on failure).
+fn header_check(rule: &HeaderExpect, actual: Option<&str>) -> (bool, String) {
+    let rule = match rule {
         HeaderExpect::Exact(expected) => {
-            (actual != Some(expected.as_str())).then(|| quote(expected))
+            return (actual == Some(expected.as_str()), quote(expected));
         }
-        HeaderExpect::Rule(rule) => {
-            if let Some(present) = rule.present
-                && actual.is_some() != present
-            {
-                return Some(if present { "present" } else { "absent" }.to_string());
-            }
-            if let Some(expected) = &rule.equals
-                && actual != Some(expected.as_str())
-            {
-                return Some(quote(expected));
-            }
-            if let Some(needle) = &rule.contains
-                && !actual.is_some_and(|value| value.contains(needle.as_str()))
-            {
-                return Some(format!("contains {}", quote(needle)));
-            }
-            if let Some(pattern) = &rule.matches {
-                let ok = Regex::new(pattern)
-                    .map(|re| actual.is_some_and(|value| re.is_match(value)))
-                    .unwrap_or(false);
-                if !ok {
-                    return Some(format!("/{pattern}/"));
-                }
-            }
-            None
+        HeaderExpect::Rule(rule) => rule,
+    };
+    let mut parts: Vec<(bool, String)> = Vec::new();
+    if let Some(present) = rule.present {
+        let label = if present { "present" } else { "absent" };
+        parts.push((actual.is_some() == present, label.to_string()));
+    }
+    if let Some(expected) = &rule.equals {
+        parts.push((actual == Some(expected.as_str()), quote(expected)));
+    }
+    if let Some(needle) = &rule.contains {
+        let ok = actual.is_some_and(|value| value.contains(needle.as_str()));
+        parts.push((ok, format!("contains {}", quote(needle))));
+    }
+    if let Some(pattern) = &rule.matches {
+        let ok = Regex::new(pattern)
+            .map(|re| actual.is_some_and(|value| re.is_match(value)))
+            .unwrap_or(false);
+        parts.push((ok, format!("/{pattern}/")));
+    }
+    match parts.iter().find(|(ok, _)| !ok) {
+        Some((_, expected)) => (false, expected.clone()),
+        None => {
+            let all: Vec<String> = parts.into_iter().map(|(_, part)| part).collect();
+            (true, all.join(" and "))
         }
     }
 }

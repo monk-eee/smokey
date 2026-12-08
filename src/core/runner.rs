@@ -1,225 +1,294 @@
-//! Sequential chained scenario runner with retries, extraction, and `finally` cleanup.
+//! Suite orchestration: profile-gated setup, isolated (optionally tag-filtered and
+//! deterministically shuffled) scenarios with `finally` cleanup, and best-effort teardown.
 
-use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use super::assert::{AssertionFailure, evaluate, extract};
-use super::expand::{ExpandedScenario, ExpandedSuite, ResolvedStep, Scope, interpolate_as};
+use super::assert::AssertionFailure;
+use super::expand::{ExpandedScenario, ExpandedSuite, ResolvedStep, Scope, StepOutputs};
 use super::redact::Redactor;
 use super::report::{Outcome, ScenarioReport, StepReport, SuiteReport};
-use super::schema::{Action, Expect};
-use crate::driver::{
-    ExecRequest, HttpBody, HttpRequest, McpRequest, StepDriver, StepRequest, StepResponse,
-};
+use super::step::{millis, run_step, url_target};
+use crate::driver::StepDriver;
 use crate::error::SmokeyError;
 
-/// Maximum characters kept per diagnostic field (applied after redaction).
-const MAX_DIAGNOSTIC_CHARS: usize = 512;
+/// Id of the synthetic step reported on scenarios blocked by a failed suite `setup`.
+pub const SETUP_BLOCKED_STEP: &str = "(setup)";
 
-type StepOutputs = BTreeMap<String, BTreeMap<String, Value>>;
+/// Run-time selection, ordering, and provenance options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOptions {
+    /// Run only scenarios carrying at least one of these tags (all when empty).
+    pub tags: Vec<String>,
+    /// Deterministically permutes execution order; reports keep declared order.
+    pub shuffle_seed: Option<u64>,
+    /// SHA-256 of the suite source, recorded in proof receipts.
+    pub suite_sha256: Option<String>,
+    pub smokey_version: String,
+}
 
-/// Runs every expanded scenario in declared order and collects a redacted report.
+impl Default for RunOptions {
+    fn default() -> Self {
+        Self {
+            tags: Vec::new(),
+            shuffle_seed: None,
+            suite_sha256: None,
+            smokey_version: env!("CARGO_PKG_VERSION").to_string(),
+        }
+    }
+}
+
+/// Runs every expanded scenario in declared order with default [`RunOptions`].
 pub async fn run_suite(
     suite: &ExpandedSuite,
     driver: &dyn StepDriver,
     redactor: &Redactor,
 ) -> SuiteReport {
-    let started = Instant::now();
-    let mut scenarios = Vec::with_capacity(suite.scenarios.len());
-    for scenario in &suite.scenarios {
-        scenarios.push(run_scenario(suite, scenario, driver, redactor).await);
+    let order: Vec<usize> = (0..suite.scenarios.len()).collect();
+    execute(suite, &order, driver, redactor, &RunOptions::default()).await
+}
+
+/// Runs the suite under `options`, failing if a tag filter matches no scenario.
+pub async fn run_suite_with(
+    suite: &ExpandedSuite,
+    driver: &dyn StepDriver,
+    redactor: &Redactor,
+    options: &RunOptions,
+) -> Result<SuiteReport, SmokeyError> {
+    let order = plan(suite, options)?;
+    Ok(execute(suite, &order, driver, redactor, options).await)
+}
+
+/// Selects scenario indices by tag and applies the optional deterministic shuffle.
+pub fn plan(suite: &ExpandedSuite, options: &RunOptions) -> Result<Vec<usize>, SmokeyError> {
+    let mut order: Vec<usize> = suite
+        .scenarios
+        .iter()
+        .enumerate()
+        .filter(|(_, scenario)| {
+            options.tags.is_empty() || scenario.tags.iter().any(|tag| options.tags.contains(tag))
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if order.is_empty() && !options.tags.is_empty() {
+        let available: BTreeSet<&str> = suite
+            .scenarios
+            .iter()
+            .flat_map(|scenario| scenario.tags.iter().map(String::as_str))
+            .collect();
+        return Err(SmokeyError::Validation(format!(
+            "no scenarios match tag(s) {:?} (available tags: {available:?})",
+            options.tags
+        )));
     }
+    if let Some(seed) = options.shuffle_seed {
+        shuffle(&mut order, seed);
+    }
+    Ok(order)
+}
+
+/// Fisher-Yates shuffle driven by SplitMix64, so a seed reproduces the same order everywhere.
+fn shuffle<T>(items: &mut [T], seed: u64) {
+    let mut state = seed;
+    for upper in (1..items.len()).rev() {
+        let bound = u64::try_from(upper).unwrap_or(u64::MAX).saturating_add(1);
+        let pick = usize::try_from(splitmix64(&mut state) % bound).unwrap_or(upper);
+        items.swap(upper, pick);
+    }
+}
+
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+async fn execute(
+    suite: &ExpandedSuite,
+    order: &[usize],
+    driver: &dyn StepDriver,
+    redactor: &Redactor,
+    options: &RunOptions,
+) -> SuiteReport {
+    let started = Instant::now();
+    let started_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, millis);
+    let ctx = Context {
+        suite,
+        driver,
+        redactor,
+    };
+    let no_matrix = BTreeMap::new();
+    let none = StepOutputs::new();
+    let (setup, setup_outputs) = ctx.chain(&suite.setup, &no_matrix, &none, false).await;
+    let blocked_by = setup
+        .iter()
+        .find(|step| step.outcome != Outcome::Passed)
+        .map(|step| step.id.clone());
+    let mut scenarios = Vec::with_capacity(order.len());
+    for &index in order {
+        let Some(scenario) = suite.scenarios.get(index) else {
+            continue;
+        };
+        let report = match &blocked_by {
+            Some(step) => blocked(scenario, step),
+            None => ctx.scenario(scenario, &setup_outputs).await,
+        };
+        scenarios.push((index, report));
+    }
+    let execution_order = scenarios
+        .iter()
+        .map(|(_, report)| report.id.clone())
+        .collect();
+    scenarios.sort_by_key(|(index, _)| *index);
+    let (teardown, _) = ctx
+        .chain(&suite.teardown, &no_matrix, &setup_outputs, true)
+        .await;
     SuiteReport {
         suite: suite.name.clone(),
         profile: suite.profile.clone(),
-        duration_ms: elapsed_ms(started),
-        scenarios,
+        duration_ms: millis(started.elapsed()),
+        scenarios: scenarios.into_iter().map(|(_, report)| report).collect(),
+        smokey_version: options.smokey_version.clone(),
+        suite_sha256: options.suite_sha256.clone(),
+        started_at_ms,
+        endpoints: suite
+            .endpoints
+            .iter()
+            .map(|(name, url)| (name.clone(), url_target(url, false)))
+            .collect(),
+        shuffle_seed: options.shuffle_seed,
+        execution_order,
+        setup,
+        teardown,
     }
 }
 
-fn elapsed_ms(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
-}
-
-async fn run_scenario(
-    suite: &ExpandedSuite,
-    scenario: &ExpandedScenario,
-    driver: &dyn StepDriver,
-    redactor: &Redactor,
-) -> ScenarioReport {
-    let started = Instant::now();
-    let mut outputs = StepOutputs::new();
-    let mut steps = Vec::new();
-    let mut failed = false;
-    for step in &scenario.steps {
-        if failed {
-            steps.push(StepReport {
-                id: step.id.clone(),
-                outcome: Outcome::Skipped,
-                attempts: 0,
-                duration_ms: 0,
-                latency_ms: None,
-                cleanup: false,
-                failures: Vec::new(),
-            });
-            continue;
-        }
-        let report = run_step(suite, scenario, step, &mut outputs, driver, redactor).await;
-        failed = report.outcome != Outcome::Passed;
-        steps.push(report);
-    }
-    if let Some(cleanup) = &scenario.finally {
-        let mut report = run_step(suite, scenario, cleanup, &mut outputs, driver, redactor).await;
-        report.cleanup = true;
-        steps.push(report);
-    }
+/// Reports a scenario that never ran because suite setup failed.
+fn blocked(scenario: &ExpandedScenario, setup_step: &str) -> ScenarioReport {
+    let mut marker = StepReport::new(SETUP_BLOCKED_STEP, Outcome::Failed);
+    marker.failures.push(AssertionFailure::new(
+        "setup",
+        "suite setup to pass",
+        format!("setup step '{setup_step}' failed"),
+    ));
+    let skipped = scenario
+        .steps
+        .iter()
+        .map(|step| StepReport::new(step.id.clone(), Outcome::Skipped));
     ScenarioReport {
         id: scenario.id.clone(),
         tags: scenario.tags.clone(),
         matrix: scenario.matrix.clone(),
-        outcome: if failed {
-            Outcome::Failed
-        } else {
-            Outcome::Passed
-        },
-        duration_ms: elapsed_ms(started),
-        steps,
+        outcome: Outcome::Failed,
+        duration_ms: 0,
+        steps: std::iter::once(marker).chain(skipped).collect(),
     }
 }
 
-/// Outcome of one attempt: extracted values and latency, or failures plus retryability.
-type Attempt = Result<(BTreeMap<String, Value>, u64), (Vec<AssertionFailure>, Option<u64>, bool)>;
+struct Context<'a> {
+    suite: &'a ExpandedSuite,
+    driver: &'a dyn StepDriver,
+    redactor: &'a Redactor,
+}
 
-async fn run_step(
-    suite: &ExpandedSuite,
-    scenario: &ExpandedScenario,
-    step: &ResolvedStep,
-    outputs: &mut StepOutputs,
-    driver: &dyn StepDriver,
-    redactor: &Redactor,
-) -> StepReport {
-    let started = Instant::now();
-    let max_attempts = step.retries.attempts.max(1);
-    let mut attempts = 0;
-    let (outcome, latency_ms, failures) = loop {
-        attempts += 1;
-        let scope = Scope {
-            vars: &suite.vars,
-            secrets: &suite.secrets,
-            matrix: &scenario.matrix,
-            steps: outputs,
-        };
-        match attempt(step, &scope, driver).await {
-            Ok((values, latency)) => {
+impl Context<'_> {
+    /// Runs a scenario with fresh step outputs so extractions never leak across scenarios.
+    async fn scenario(&self, scenario: &ExpandedScenario, setup: &StepOutputs) -> ScenarioReport {
+        let started = Instant::now();
+        let (mut steps, outputs) = self
+            .chain(&scenario.steps, &scenario.matrix, setup, false)
+            .await;
+        let failed = steps.iter().any(|step| step.outcome != Outcome::Passed);
+        if let Some(cleanup) = &scenario.finally {
+            let (mut report, _) = self.step(cleanup, &scenario.matrix, &outputs, setup).await;
+            report.cleanup = true;
+            steps.push(report);
+        }
+        ScenarioReport {
+            id: scenario.id.clone(),
+            tags: scenario.tags.clone(),
+            matrix: scenario.matrix.clone(),
+            outcome: if failed {
+                Outcome::Failed
+            } else {
+                Outcome::Passed
+            },
+            duration_ms: millis(started.elapsed()),
+            steps,
+        }
+    }
+
+    /// Runs steps in order; after a failure the rest are skipped unless `best_effort`.
+    async fn chain(
+        &self,
+        steps: &[ResolvedStep],
+        matrix: &BTreeMap<String, Value>,
+        setup: &StepOutputs,
+        best_effort: bool,
+    ) -> (Vec<StepReport>, StepOutputs) {
+        let mut outputs = StepOutputs::new();
+        let mut reports = Vec::with_capacity(steps.len());
+        let mut failed = false;
+        for step in steps {
+            if failed && !best_effort {
+                reports.push(StepReport::new(step.id.clone(), Outcome::Skipped));
+                continue;
+            }
+            let (report, values) = self.step(step, matrix, &outputs, setup).await;
+            failed |= report.outcome != Outcome::Passed;
+            if let Some(values) = values {
                 outputs.insert(step.id.clone(), values);
-                break (Outcome::Passed, Some(latency), Vec::new());
             }
-            Err((failures, latency, retryable)) => {
-                if !retryable || attempts >= max_attempts {
-                    break (Outcome::Failed, latency, failures);
-                }
-            }
+            reports.push(report);
         }
-        if step.retries.backoff_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(step.retries.backoff_ms)).await;
-        }
-    };
-    StepReport {
-        id: step.id.clone(),
-        outcome,
-        attempts,
-        duration_ms: elapsed_ms(started),
-        latency_ms,
-        cleanup: false,
-        failures: failures
-            .into_iter()
-            .map(|failure| sanitize(failure, redactor))
-            .collect(),
+        (reports, outputs)
     }
-}
 
-async fn attempt(step: &ResolvedStep, scope: &Scope<'_>, driver: &dyn StepDriver) -> Attempt {
-    let error =
-        |check: &str, err: SmokeyError| AssertionFailure::new(check, "success", err.to_string());
-    let (request, expect) =
-        render(step, scope).map_err(|err| (vec![error("template", err)], None, false))?;
-    let response: StepResponse = tokio::time::timeout(
-        Duration::from_millis(step.timeout_ms),
-        driver.execute(&request),
-    )
-    .await
-    .map_err(|_| {
-        let err = SmokeyError::Timeout {
-            step: step.id.clone(),
-            timeout_ms: step.timeout_ms,
+    async fn step(
+        &self,
+        step: &ResolvedStep,
+        matrix: &BTreeMap<String, Value>,
+        outputs: &StepOutputs,
+        setup: &StepOutputs,
+    ) -> (StepReport, Option<BTreeMap<String, Value>>) {
+        let scope = Scope {
+            vars: &self.suite.vars,
+            secrets: &self.suite.secrets,
+            matrix,
+            steps: outputs,
+            setup,
+            endpoints: &self.suite.endpoints,
+            fixtures: &self.suite.fixtures,
         };
-        (vec![error("timeout", err)], None, true)
-    })?
-    .map_err(|err| (vec![error("driver", err)], None, true))?;
-    let latency = Some(response.latency_ms);
-    let failures = evaluate(&expect, &response);
-    if !failures.is_empty() {
-        return Err((failures, latency, true));
+        run_step(step, &scope, self.driver, self.redactor).await
     }
-    let values =
-        extract(&step.extract, &response).map_err(|failure| (vec![failure], latency, true))?;
-    Ok((values, response.latency_ms))
 }
 
-/// Interpolates the step's action and expectations into a concrete driver request.
-fn render(step: &ResolvedStep, scope: &Scope<'_>) -> Result<(StepRequest, Expect), SmokeyError> {
-    let resolve = |expr: &str| scope.resolve(expr);
-    let action = interpolate_as(&step.action, &resolve)?;
-    let expect = interpolate_as(&step.expect, &resolve)?;
-    let timeout_ms = step.timeout_ms;
-    let request = match action {
-        Action::Http(http) => StepRequest::Http(HttpRequest {
-            method: http.method,
-            url: http.url,
-            headers: http.headers,
-            query: http.query,
-            body: http
-                .json
-                .map(HttpBody::Json)
-                .or(http.body.map(HttpBody::Text)),
-            auth: http.auth,
-            timeout_ms,
-            follow_redirects: http.follow_redirects.unwrap_or(true),
-        }),
-        Action::Mcp(mcp) => StepRequest::Mcp(McpRequest {
-            transport: mcp.transport,
-            method: mcp.method,
-            tool: mcp.tool,
-            params: mcp.params,
-            session_id: mcp.session_id,
-            timeout_ms,
-        }),
-        Action::Exec(exec) => StepRequest::Exec(ExecRequest {
-            command: exec.command,
-            args: exec.args,
-            cwd: exec.cwd,
-            env: exec.env,
-            stdin: exec.stdin,
-            timeout_ms,
-        }),
-    };
-    Ok((request, expect))
-}
+#[cfg(test)]
+mod tests {
+    use super::{shuffle, splitmix64};
 
-/// Redacts before truncating so a cut can never expose a partial secret.
-fn sanitize(failure: AssertionFailure, redactor: &Redactor) -> AssertionFailure {
-    let clean = |text: &str| {
-        let scrubbed = redactor.scrub(text);
-        match scrubbed.char_indices().nth(MAX_DIAGNOSTIC_CHARS) {
-            Some((cut, _)) => format!("{}... (truncated)", &scrubbed[..cut]),
-            None => scrubbed,
-        }
-    };
-    AssertionFailure::new(
-        clean(&failure.check),
-        clean(&failure.expected),
-        clean(&failure.observed),
-    )
+    #[test]
+    fn splitmix64_matches_reference_and_shuffle_is_a_stable_permutation() {
+        // Reference outputs for seed 0 (Vigna's splitmix64.c / Java SplittableRandom).
+        let mut state = 0;
+        assert_eq!(splitmix64(&mut state), 0xe220_a839_7b1d_cdaf);
+        assert_eq!(splitmix64(&mut state), 0x6e78_9e6a_a1b9_65f4);
+        let shuffled = |seed| {
+            let mut items: Vec<u32> = (0..16).collect();
+            shuffle(&mut items, seed);
+            items
+        };
+        assert_eq!(shuffled(42), shuffled(42));
+        assert_ne!(shuffled(42), shuffled(43));
+        let mut sorted = shuffled(42);
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..16).collect::<Vec<_>>());
+    }
 }
