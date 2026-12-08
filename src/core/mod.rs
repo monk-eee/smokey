@@ -14,6 +14,7 @@ pub mod expect;
 pub mod hash;
 pub mod jsonpath;
 mod lenient;
+pub mod lint;
 pub mod list;
 pub mod proof;
 pub mod redact;
@@ -26,6 +27,10 @@ pub use assert::{AssertionFailure, AssertionResult};
 pub use check::validate_all_profiles;
 pub use expand::{ExpandedScenario, ExpandedSuite, ResolvedStep, expand_suite};
 pub use hash::{sha256, sha256_hex};
+pub use lint::{
+    CiMode, LINT_SCHEMA, LintFinding, LintReport, LintSeverity, lint_suite, render_lint_ci,
+    render_lint_console, render_lint_json,
+};
 pub use list::{LIST_SCHEMA, ListedScenario, ListedStep, SuiteList, list_suite};
 pub use proof::{PROOF_SCHEMA, render_proof_json};
 pub use redact::{EnvSecretSource, Redactor, ResolvedProfile, SecretSource, resolve_profile};
