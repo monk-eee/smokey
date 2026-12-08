@@ -1,12 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::path::Path;
 
 use async_trait::async_trait;
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde_json::Value;
 use tokio::process::Command;
 
+use crate::core::Redactor;
 use crate::driver::{FstopConfig, FstopEndpoints, FstopLifecycle};
 use crate::error::SmokeyError;
 
@@ -28,44 +29,91 @@ fn command(cfg: &FstopConfig, verb: &'static str) -> Command {
     cmd
 }
 
-async fn run(cmd: &mut Command, operation: &str) -> Result<Vec<u8>, SmokeyError> {
+async fn run(
+    cmd: &mut Command,
+    operation: &str,
+    cfg: &FstopConfig,
+) -> Result<Vec<u8>, SmokeyError> {
     let output = cmd
         .output()
         .await
         .map_err(|e| SmokeyError::Fstop(format!("could not run fstop {operation}: {e}")))?;
     if !output.status.success() {
-        // Child output and arguments can contain credentials. Report only status.
-        return Err(SmokeyError::Fstop(format!(
-            "fstop {operation} failed ({})",
-            output.status
-        )));
+        let json = serde_json::from_slice(&output.stdout).ok();
+        return Err(failure(
+            operation,
+            &output.status.to_string(),
+            json.as_ref(),
+            cfg,
+        ));
     }
     Ok(output.stdout)
 }
 
-fn parse<T: DeserializeOwned>(bytes: &[u8], operation: &str) -> Result<T, SmokeyError> {
-    serde_json::from_slice(bytes).map_err(|e| {
+fn failure(operation: &str, status: &str, json: Option<&Value>, cfg: &FstopConfig) -> SmokeyError {
+    let mut reason = format!("fstop {operation} failed ({status})");
+    // Only error.message is a redacted diagnostic in the FSTOP contract.
+    if let Some(message) = json.and_then(|v| v.pointer("/error/message")?.as_str()) {
+        // The child inherits the environment (including profile secret bindings).
+        // Scrub before truncating so a secret crossing the limit cannot leak a prefix.
+        let mut redactor =
+            Redactor::new(std::env::vars_os().filter_map(|(_, v)| v.into_string().ok()));
+        for value in cfg
+            .scenario
+            .iter()
+            .chain(cfg.slot.keys())
+            .chain(cfg.slot.values())
+            .chain(cfg.binary.iter())
+            .chain(std::iter::once(&cfg.pack))
+        {
+            redactor.register(value);
+        }
+        let plain: String = redactor
+            .scrub(message)
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
+        let safe: String = redactor.scrub(&plain).chars().take(240).collect();
+        if !safe.trim().is_empty() {
+            reason.push_str(": ");
+            reason.push_str(safe.trim());
+        }
+    }
+    SmokeyError::Fstop(reason)
+}
+
+fn envelope(bytes: &[u8], operation: &str, cfg: &FstopConfig) -> Result<Value, SmokeyError> {
+    let json: Value = serde_json::from_slice(bytes).map_err(|e| {
         SmokeyError::Fstop(format!(
             "invalid fstop {operation} JSON at line {}, column {}",
             e.line(),
             e.column()
         ))
-    })
+    })?;
+    if json
+        .get("outcome")
+        .is_some_and(|v| !matches!(v.as_str(), Some("succeeded" | "ok")))
+    {
+        return Err(failure(operation, "unsuccessful outcome", Some(&json), cfg));
+    }
+    if json.get("schema").is_some_and(|v| v != "fstop.cli.v1") {
+        return Err(SmokeyError::Fstop(format!(
+            "unsupported fstop {operation} schema"
+        )));
+    }
+    Ok(json)
 }
 
 #[derive(Deserialize)]
-struct Project {
-    project: String,
+#[serde(untagged)]
+enum Seeded {
+    Flag(bool),
+    Receipts(Vec<SeedReceipt>),
 }
 
 #[derive(Deserialize)]
-struct Resources {
-    data: ResourceData,
-}
-
-#[derive(Deserialize)]
-struct ResourceData {
-    endpoints: BTreeMap<String, String>,
+struct SeedReceipt {
+    outcome: String,
 }
 
 fn named_endpoints(endpoints: &BTreeMap<String, String>) -> BTreeMap<&str, &String> {
@@ -88,18 +136,34 @@ fn named_endpoints(endpoints: &BTreeMap<String, String>) -> BTreeMap<&str, &Stri
     names
 }
 
+/// Bind discovered endpoint names and explicit logical aliases. Explicit names win.
+pub fn resolve_named_endpoints(
+    cfg: &FstopConfig,
+    found: &FstopEndpoints,
+) -> BTreeMap<String, String> {
+    let names = named_endpoints(&found.endpoints);
+    names
+        .iter()
+        .map(|(k, v)| (k.to_string(), (*v).clone()))
+        .chain(cfg.endpoints.iter().filter_map(|(alias, component)| {
+            Some((alias.clone(), (*names.get(component.as_str())?).clone()))
+        }))
+        .collect()
+}
+
 /// Bind every named endpoint and the selected component's primary URL.
 pub fn resolve_endpoint_vars(
     cfg: &FstopConfig,
     found: &FstopEndpoints,
 ) -> BTreeMap<String, String> {
-    let names = named_endpoints(&found.endpoints);
-    let mut vars: BTreeMap<_, _> = names
-        .iter()
-        .map(|(k, v)| (format!("{k}_url"), (*v).clone()))
+    let mut vars: BTreeMap<_, _> = resolve_named_endpoints(cfg, found)
+        .into_iter()
+        .map(|(k, v)| (format!("{k}_url"), v))
         .collect();
     let selected = match &cfg.component {
-        Some(name) => names.get(name.as_str()).copied(),
+        Some(name) => named_endpoints(&found.endpoints)
+            .get(name.as_str())
+            .copied(),
         None => found.endpoints.values().next(),
     };
     if let Some(url) = selected {
@@ -111,15 +175,40 @@ pub fn resolve_endpoint_vars(
     vars
 }
 
-async fn discover(cfg: &FstopConfig, project: String) -> Result<FstopEndpoints, SmokeyError> {
-    let output = run(
-        command(cfg, "env").args(["resources", &project, "--json"]),
-        "env resources",
-    )
-    .await?;
-    let Resources {
-        data: ResourceData { endpoints },
-    } = parse(&output, "env resources")?;
+async fn discover(cfg: &FstopConfig, output: &[u8]) -> Result<FstopEndpoints, SmokeyError> {
+    let mut dev = envelope(output, "dev", cfg)?;
+    let project = dev["project"]
+        .as_str()
+        .filter(|s| !s.is_empty() && !s.starts_with('-'))
+        .ok_or_else(|| SmokeyError::Fstop("invalid project in fstop dev JSON".into()))?
+        .to_owned();
+    let seeded = match dev.pointer("/data/seeded") {
+        None => None,
+        Some(value) => Some(
+            match Seeded::deserialize(value)
+                .map_err(|_| SmokeyError::Fstop("invalid fstop seed status".into()))?
+            {
+                Seeded::Flag(seeded) => seeded,
+                Seeded::Receipts(jobs) => {
+                    !jobs.is_empty() && jobs.iter().all(|job| job.outcome == "succeeded")
+                }
+            },
+        ),
+    };
+    if dev
+        .pointer("/data/endpoints")
+        .is_none_or(|v| v.as_object().is_some_and(|m| m.is_empty()))
+    {
+        let output = run(
+            command(cfg, "env").args(["resources", &project, "--json"]),
+            "env resources",
+            cfg,
+        )
+        .await?;
+        dev = envelope(&output, "env resources", cfg)?;
+    }
+    let endpoints = BTreeMap::<String, String>::deserialize(&dev["data"]["endpoints"])
+        .map_err(|_| SmokeyError::Fstop("invalid fstop endpoints".into()))?;
     for endpoint in endpoints.values() {
         let local = reqwest::Url::parse(endpoint).ok().is_some_and(|url| {
             url.host_str().is_some_and(|h| {
@@ -131,21 +220,32 @@ async fn discover(cfg: &FstopConfig, project: String) -> Result<FstopEndpoints, 
         });
         if !local {
             return Err(SmokeyError::Fstop(
-                "expected a loopback URL in fstop env resources".into(),
+                "expected a loopback URL in fstop endpoints".into(),
             ));
         }
     }
-    if endpoints.is_empty()
-        || cfg
-            .component
-            .as_ref()
-            .is_some_and(|name| !named_endpoints(&endpoints).contains_key(name.as_str()))
-    {
-        return Err(SmokeyError::Fstop(
-            "no matching endpoint; select an unambiguous component or component.port".into(),
-        ));
+    let names = named_endpoints(&endpoints);
+    let missing: BTreeSet<_> = cfg
+        .component
+        .iter()
+        .chain(cfg.endpoints.values())
+        .map(String::as_str)
+        .filter(|name| !names.contains_key(name))
+        .collect();
+    if !missing.is_empty() {
+        return Err(SmokeyError::Fstop(format!(
+            "missing or ambiguous endpoint component(s): {}",
+            missing.into_iter().collect::<Vec<_>>().join(", ")
+        )));
     }
-    Ok(FstopEndpoints { project, endpoints })
+    if endpoints.is_empty() {
+        return Err(SmokeyError::Fstop("fstop returned no endpoints".into()));
+    }
+    Ok(FstopEndpoints {
+        project,
+        endpoints,
+        seeded,
+    })
 }
 
 #[async_trait]
@@ -159,17 +259,8 @@ impl FstopLifecycle for FstopCliAdapter {
         for (slot, alias) in &cfg.slot {
             cmd.arg("--slot").arg(format!("{slot}={alias}"));
         }
-        let output = run(&mut cmd, "dev").await?;
-        let result = async {
-            let Project { project } = parse(&output, "dev")?;
-            if project.is_empty() || project.starts_with('-') {
-                return Err(SmokeyError::Fstop(
-                    "invalid project in fstop dev JSON".into(),
-                ));
-            }
-            discover(cfg, project).await
-        }
-        .await;
+        let output = run(&mut cmd, "dev", cfg).await?;
+        let result = discover(cfg, &output).await;
         if let Err(ref cause) = result
             && cfg.teardown
             && let Err(cleanup) = down(cfg).await
@@ -188,6 +279,11 @@ impl FstopLifecycle for FstopCliAdapter {
 }
 
 async fn down(cfg: &FstopConfig) -> Result<(), SmokeyError> {
-    run(command(cfg, "down").args(["--pack", "."]), "down").await?;
+    let mut cmd = command(cfg, "down");
+    cmd.args(["--pack", "."]);
+    if cfg.clean {
+        cmd.arg("--clean");
+    }
+    run(&mut cmd, "down", cfg).await?;
     Ok(())
 }

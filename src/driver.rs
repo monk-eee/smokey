@@ -154,8 +154,13 @@ pub struct FstopConfig {
     pub component: Option<String>,
     #[serde(default)]
     pub endpoint_var: Option<String>,
+    /// Logical endpoint name to FSTOP component (or component.port).
+    #[serde(default)]
+    pub endpoints: BTreeMap<String, String>,
     #[serde(default)]
     pub teardown: bool,
+    #[serde(default)]
+    pub clean: bool,
     #[serde(default)]
     pub binary: Option<String>,
 }
@@ -165,6 +170,8 @@ pub struct FstopConfig {
 pub struct FstopEndpoints {
     pub project: String,
     pub endpoints: BTreeMap<String, String>,
+    #[serde(default)]
+    pub seeded: Option<bool>,
 }
 
 /// FSTOP lifecycle seam implemented by `drivers::fstop`.

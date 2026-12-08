@@ -3,21 +3,31 @@ kind: Suite
 name: mcp-and-fstop
 profiles:
   local:
-    vars:
-      base_url: http://127.0.0.1:8080
+    endpoints:
+      mcp: http://127.0.0.1:8080
+      api: http://127.0.0.1:8081
+      search: http://127.0.0.1:8082
+  staging:
+    endpoints:
+      mcp: https://mcp.example.invalid
+      api: https://api.example.invalid
+      search: https://search.example.invalid
   fstop:
     fstop:
       pack: ./fstop/pack.yaml
-      component: mcp
-      endpoint_var: base_url
+      endpoints:
+        mcp: mcp
+        api: api
+        search: search
       teardown: true
 scenarios:
   - id: list-tools
     steps:
       - id: tools
-        protocol: mcp
-        transport: streamable-http
-        endpoint: "{{ vars.base_url }}/mcp"
-        method: tools/list
+        mcp:
+          transport: streamable-http
+          endpoint: mcp
+          path: /mcp
+          method: tools/list
         expect:
           jsonrpc: result
