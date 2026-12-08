@@ -36,7 +36,7 @@
 
 ## Example suite
 
-Two smoke checks share one widget. A chained scenario submits an order, polls within a bounded budget until it's processed, then verifies the result through an MCP server. Locally, an orchestrator lifecycle hook discovers the `orders` and `mcp` endpoints; in `staging` the profile names them. Fields marked [Proposed in the specification](docs/specs/smokey.md#3-suite-schema-smokeydevv1) (such as `endpoints`, `fixtures`, `poll`, and `lifecycle`) are part of the target contract that the schema is being extended to.
+Two smoke checks share one widget. A chained scenario submits an order, polls within a bounded budget until it's processed, then verifies the result through an MCP server. Locally, a [`lifecycle:` profile hook](docs/specs/smokey.md#62-lifecycle-profile-block) discovers the `orders` and `mcp` endpoints; in `staging` the profile names them.
 
 ```yaml
 apiVersion: smokey.dev/v1

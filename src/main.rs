@@ -217,9 +217,9 @@ fn doctor() -> Result<ExitCode> {
         if http.is_ok() { "ok" } else { "FAILED" }
     );
     match which("fstop") {
-        Some(path) => println!("lifecycle CLI: found at {}", path.display()),
+        Some(path) => println!("default lifecycle CLI: found at {}", path.display()),
         None => println!(
-            "lifecycle CLI: not found on PATH (optional; needed only for lifecycle profiles)"
+            "default lifecycle CLI: not found on PATH (optional; profiles can specify their own command)"
         ),
     }
     Ok(if http.is_ok() {

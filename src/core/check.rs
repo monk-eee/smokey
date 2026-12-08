@@ -64,7 +64,7 @@ impl References {
 /// Runs full suite validation first, so invalid `poll:` bounds, `retries.attempts: 0`, and
 /// `fstop.clean: true` without `fstop.teardown: true` are rejected here too.
 ///
-/// Profiles with an `fstop:` block are exempt from endpoint checks (FSTOP discovers them), and
+/// Profiles with a lifecycle hook are exempt from endpoint checks (the hook discovers them), and
 /// their `fstop.endpoint_var` counts as a bound variable. Setup/teardown references are only
 /// checked for profiles that run them.
 pub fn validate_all_profiles(suite: &Suite) -> Result<(), SmokeyError> {
@@ -132,7 +132,7 @@ fn profile_drift(suite: &Suite, profile: &Profile, refs: &References) -> Vec<Str
             }),
         ),
     ];
-    if profile.fstop.is_none() {
+    if profile.lifecycle.is_none() && profile.fstop.is_none() {
         let endpoints = absent(&refs.endpoints, &|name| {
             profile.endpoints.contains_key(name) || suite.defaults.endpoints.contains_key(name)
         });

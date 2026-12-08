@@ -6,7 +6,7 @@ use std::fmt;
 use serde_json::Value;
 
 use super::schema::{RetryPolicy, Suite};
-use crate::driver::FstopConfig;
+use crate::driver::LifecycleConfig;
 use crate::error::SmokeyError;
 
 /// Placeholder written wherever a registered secret would have appeared.
@@ -88,7 +88,7 @@ pub struct ResolvedProfile {
     pub timeout_ms: u64,
     pub retries: RetryPolicy,
     pub headers: BTreeMap<String, String>,
-    pub fstop: Option<FstopConfig>,
+    pub lifecycle: Option<LifecycleConfig>,
     /// Named base URLs: `defaults.endpoints` < profile `endpoints` < [`Self::with_endpoints`].
     pub endpoints: BTreeMap<String, String>,
     pub fixtures: BTreeMap<String, Value>,
@@ -151,7 +151,10 @@ pub fn resolve_profile(
             .or_else(|| suite.defaults.retries.clone())
             .unwrap_or_default(),
         headers: suite.defaults.headers.clone(),
-        fstop: profile.fstop.clone(),
+        lifecycle: profile
+            .lifecycle
+            .clone()
+            .or_else(|| profile.fstop.clone().map(Into::into)),
         endpoints,
         fixtures: profile.fixtures.clone(),
         run_setup: profile.run_setup.unwrap_or(true),

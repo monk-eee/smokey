@@ -16,6 +16,7 @@ use smokey::core::{
     EnvSecretSource, LoadedSuite, Redactor, ResolvedProfile, RunOptions, SuiteReport, expand_suite,
     load_suite_from_path, render_proof_json, resolve_profile, run_suite_with,
 };
+use smokey::driver::LifecycleConfig;
 use smokey::drivers::exec::ExecDriver;
 use smokey::drivers::fstop::{FstopCliAdapter, resolve_endpoint_vars, resolve_named_endpoints};
 use smokey::drivers::http::HttpDriver;
@@ -120,8 +121,8 @@ pub struct RunArgs {
     pub ci: Ci,
     /// Bring the environment up through the lifecycle CLI (the profile's hook, or the pack in
     /// the current directory).
-    #[arg(long)]
-    pub fstop: bool,
+    #[arg(long, alias = "fstop")]
+    pub lifecycle: bool,
     /// Tear the environment down after the run, even when it fails.
     #[arg(long)]
     pub teardown: bool,
@@ -135,9 +136,12 @@ fn scrubbed(err: impl Display, redactor: &Redactor) -> anyhow::Error {
     anyhow!(redactor.scrub(&err.to_string()))
 }
 
-/// Merges the profile hook with `--fstop` / `--teardown` / `--clean`.
-fn lifecycle_config(args: &RunArgs, declared: Option<FstopConfig>) -> Result<Option<FstopConfig>> {
-    let mut cfg = match (declared, args.fstop) {
+/// Merges the profile hook with `--lifecycle` / `--teardown` / `--clean`.
+fn lifecycle_config(
+    args: &RunArgs,
+    declared: Option<LifecycleConfig>,
+) -> Result<Option<LifecycleConfig>> {
+    let mut cfg = match (declared, args.lifecycle) {
         (Some(cfg), _) => cfg,
         (None, true) => FstopConfig {
             pack: ".".into(),
@@ -149,17 +153,15 @@ fn lifecycle_config(args: &RunArgs, declared: Option<FstopConfig>) -> Result<Opt
             teardown: false,
             clean: false,
             binary: None,
-        },
+        }
+        .into(),
         (None, false) if args.teardown || args.clean => {
-            bail!("--teardown/--clean need a lifecycle hook (a profile hook or --fstop)")
+            bail!("--teardown/--clean need a lifecycle hook (a profile hook or --lifecycle)")
         }
         (None, false) => return Ok(None),
     };
     cfg.teardown |= args.teardown;
     cfg.clean |= args.clean;
-    if cfg.clean && !cfg.teardown {
-        bail!("--clean requires teardown (pass --teardown or set it on the profile)");
-    }
     Ok(Some(cfg))
 }
 
@@ -168,7 +170,7 @@ pub async fn run(args: &RunArgs) -> Result<ExitCode> {
     let loaded = load_suite_from_path(&args.suite)?;
     let mut profile = resolve_profile(&loaded.suite, &args.profile, &EnvSecretSource)?;
     let redactor = profile.redactor();
-    let Some(cfg) = lifecycle_config(args, profile.fstop.clone())? else {
+    let Some(cfg) = lifecycle_config(args, profile.lifecycle.take())? else {
         return execute(args, &loaded, &profile, &redactor).await;
     };
     let adapter = FstopCliAdapter;
@@ -186,10 +188,12 @@ pub async fn run(args: &RunArgs) -> Result<ExitCode> {
             found.project
         ))
     );
-    for (name, url) in resolve_endpoint_vars(&cfg, &found) {
-        profile.vars.insert(name, Value::String(url));
+    if let Some(legacy) = &cfg.legacy {
+        for (name, url) in resolve_endpoint_vars(legacy, &found) {
+            profile.vars.insert(name, Value::String(url));
+        }
     }
-    let profile = profile.with_endpoints(&resolve_named_endpoints(&cfg, &found));
+    let profile = profile.with_endpoints(&resolve_named_endpoints(&cfg.endpoints, &found));
     let outcome = execute(args, &loaded, &profile, &redactor).await;
     // Teardown runs whatever the suite outcome; its failure fails the run.
     let down = adapter.tear_down(&found.project, &cfg).await;
