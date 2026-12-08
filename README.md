@@ -6,11 +6,13 @@
 
 [![CI](https://github.com/monk-eee/smokey/actions/workflows/rust.yml/badge.svg?branch=main&event=push)](https://github.com/monk-eee/smokey/actions/workflows/rust.yml)
 [![Release](https://github.com/monk-eee/smokey/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/monk-eee/smokey/actions/workflows/release.yml)
+[![Release version](https://img.shields.io/github/v/release/monk-eee/smokey?label=release)](https://github.com/monk-eee/smokey/releases)
+[![GHCR](https://img.shields.io/badge/ghcr.io-monk--eee%2Fsmokey-blue?logo=docker&logoColor=white)](https://github.com/monk-eee/smokey/pkgs/container/smokey)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
 
 **The environment orchestrator owns the stack; Smokey owns the verification.** Smokey is a standalone, single-binary Rust testing tool for **smoke tests**, **multi-step scenario tests**, and **verifiable proof receipts** across one or more endpoints. Write one declarative YAML suite and run it on your laptop, in Docker/Compose or ephemeral stacks, and in CI (GitHub Actions and Azure Pipelines) against `local`, `staging`, and `production`, with no separate CI scripts to maintain.
 
-[Specification](docs/specs/smokey.md) | [Architecture decisions](docs/adr.d/README.md) | [Onboarding](ONBOARDING.md) | [Contributing](CONTRIBUTING.md)
+[Install & CI](#install-and-ci-v010) | [CI integrations](docs/integrations.md) | [Specification](docs/specs/smokey.md) | [Architecture decisions](docs/adr.d/README.md) | [Onboarding](ONBOARDING.md) | [Contributing](CONTRIBUTING.md)
 
 ## What Smokey verifies
 
@@ -114,6 +116,35 @@ scenarios:
 ```
 
 Run it with `smokey run smokey/suite.yaml --profile staging --junit results.xml --proof proof.json`.
+
+## Install and CI (`v0.1.0`)
+
+Versioned packages are published from tagged releases (currently [`v0.1.0`](https://github.com/monk-eee/smokey/releases/tag/v0.1.0)). No `latest` container tag is published; pin a version.
+
+| Channel | Artifact or entry point | Platforms & verification |
+| --- | --- | --- |
+| **Container image (GHCR)** | [`ghcr.io/monk-eee/smokey:0.1.0`](https://github.com/monk-eee/smokey/pkgs/container/smokey) | Multi-arch (`linux/amd64`, `linux/arm64`) distroless, non-root Azure Linux 3.0 image with BuildKit SBOM, provenance, and signed GitHub build provenance |
+| **Standalone release archives** | [GitHub Releases (`v0.1.0`)](https://github.com/monk-eee/smokey/releases/tag/v0.1.0) | 6 native targets: Linux (`x86_64`, `aarch64` `unknown-linux-gnu`), macOS (`x86_64`, `aarch64` `apple-darwin`), Windows (`x86_64`, `aarch64` `pc-windows-msvc`), plus `SHA256SUMS`, Cargo SPDX 2.3 SBOM (`smokey-0.1.0-cargo.spdx.json`), and signed build provenance |
+| **`cargo-binstall`** | `cargo binstall --git https://github.com/monk-eee/smokey smokey` | Installs the matching release archive via `[package.metadata.binstall]` in [Cargo.toml](Cargo.toml) without compiling from source |
+| **GitHub Actions** | `uses: monk-eee/smokey@v0.1.0` ([action.yml](action.yml)) | Downloads the pinned release, enforces `SHA256SUMS`, adds `smokey` to `PATH`, and optionally runs a suite with JUnit output (Linux, macOS, Windows) |
+| **Azure Pipelines** | [templates/ado/smokey.yml](templates/ado/smokey.yml) | Steps template that installs the verified release, runs a suite with `--ci ado`, and publishes JUnit results |
+
+Copy-paste recipes for each channel are in [CI integrations](docs/integrations.md).
+
+### Verify a published package
+
+```sh
+# Verify the multi-arch GHCR container image provenance
+gh attestation verify oci://ghcr.io/monk-eee/smokey:0.1.0 --repo monk-eee/smokey
+
+# Download, checksum, and verify a release archive
+gh release download v0.1.0 --repo monk-eee/smokey \
+  --pattern 'smokey-0.1.0-x86_64-unknown-linux-gnu.tar.gz' --pattern SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify smokey-0.1.0-x86_64-unknown-linux-gnu.tar.gz --repo monk-eee/smokey
+```
+
+On macOS, use `shasum -a 256 --check --ignore-missing SHA256SUMS`.
 
 ## Build from source
 
