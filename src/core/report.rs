@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::assert::AssertionFailure;
+use super::assert::{AssertionFailure, AssertionResult};
 use super::redact::{Redactor, xml_escape};
 use super::schema::SUITE_API_VERSION;
 
@@ -28,6 +28,59 @@ pub struct StepReport {
     /// True for the scenario's `finally` step; its failure does not fail the scenario.
     pub cleanup: bool,
     pub failures: Vec<AssertionFailure>,
+    /// Redacted `METHOD target` summary of the last rendered request.
+    pub request: Option<String>,
+    pub status: Option<u16>,
+    pub exit_code: Option<i32>,
+    /// SHA-256 of the last observed response body.
+    pub body_sha256: Option<String>,
+    /// Every configured check from the final attempt (passing and failing).
+    pub assertions: Vec<AssertionResult>,
+    /// One entry per retry/poll attempt.
+    pub trace: Vec<AttemptTrace>,
+    /// Redacted response headers and truncated body captured on failure.
+    pub context: Option<FailureContext>,
+}
+
+impl StepReport {
+    pub fn new(id: impl Into<String>, outcome: Outcome) -> Self {
+        Self {
+            id: id.into(),
+            outcome,
+            attempts: 0,
+            duration_ms: 0,
+            latency_ms: None,
+            cleanup: false,
+            failures: Vec::new(),
+            request: None,
+            status: None,
+            exit_code: None,
+            body_sha256: None,
+            assertions: Vec::new(),
+            trace: Vec::new(),
+            context: None,
+        }
+    }
+}
+
+/// Diagnostics for a single retry or poll attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AttemptTrace {
+    pub attempt: u32,
+    /// Milliseconds since the step started when this attempt finished.
+    pub elapsed_ms: u64,
+    pub latency_ms: Option<u64>,
+    pub status: Option<u16>,
+    pub exit_code: Option<i32>,
+    pub passed: bool,
+    pub failures: Vec<AssertionFailure>,
+}
+
+/// Redacted response context attached to failed steps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FailureContext {
+    pub headers: BTreeMap<String, String>,
+    pub body_snippet: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -56,12 +109,28 @@ pub struct SuiteReport {
     pub suite: String,
     pub profile: String,
     pub duration_ms: u64,
+    /// Scenarios in declared order, regardless of execution order.
     pub scenarios: Vec<ScenarioReport>,
+    pub smokey_version: String,
+    pub suite_sha256: Option<String>,
+    /// Unix epoch milliseconds when the run started.
+    pub started_at_ms: u64,
+    /// Endpoint name -> origin (`scheme://host:port`); scrubbed again at render time.
+    pub endpoints: BTreeMap<String, String>,
+    pub shuffle_seed: Option<u64>,
+    /// Scenario ids in the order they actually ran.
+    pub execution_order: Vec<String>,
+    pub setup: Vec<StepReport>,
+    pub teardown: Vec<StepReport>,
 }
 
 impl SuiteReport {
     pub fn passed(&self) -> bool {
         self.failed_count() == 0
+            && self
+                .setup
+                .iter()
+                .all(|step| step.outcome == Outcome::Passed)
     }
 
     pub fn failed_count(&self) -> usize {
@@ -69,6 +138,23 @@ impl SuiteReport {
             .iter()
             .filter(|scenario| scenario.outcome == Outcome::Failed)
             .count()
+    }
+
+    /// `(level, phase, step, failure)` for failed setup (error) and teardown (warning) steps.
+    fn lifecycle_failures(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &'static str, &str, &AssertionFailure)> {
+        let phases = [
+            ("error", "setup", &self.setup),
+            ("warning", "teardown", &self.teardown),
+        ];
+        phases.into_iter().flat_map(|(level, phase, steps)| {
+            steps.iter().flat_map(move |step| {
+                step.failures
+                    .iter()
+                    .map(move |failure| (level, phase, step.id.as_str(), failure))
+            })
+        })
     }
 }
 
@@ -101,6 +187,9 @@ pub fn render_console(report: &SuiteReport, redactor: &Redactor) -> String {
         for (step, cleanup, failure) in scenario.failures() {
             let _ = writeln!(out, "       {}", failure_line(step, cleanup, failure));
         }
+    }
+    for (_, phase, step, failure) in report.lifecycle_failures() {
+        let _ = writeln!(out, "  {phase} step '{step}' {}", failure.message());
     }
     let total = report.scenarios.len();
     let failed = report.failed_count();
@@ -212,12 +301,12 @@ fn push_visible(out: &mut String, c: char) {
     }
 }
 
-/// Yields `(level, scenario id, message)` for annotations; cleanup failures are warnings.
+/// Yields `(level, title, message)` for annotations; cleanup and teardown failures are warnings.
 fn annotations<'a>(
     report: &'a SuiteReport,
     redactor: &'a Redactor,
 ) -> impl Iterator<Item = (&'static str, String, String)> + 'a {
-    report.scenarios.iter().flat_map(move |scenario| {
+    let scenarios = report.scenarios.iter().flat_map(move |scenario| {
         scenario.failures().map(move |(step, cleanup, failure)| {
             let level = if cleanup { "warning" } else { "error" };
             let message = format!("{}: {}", scenario.id, failure_line(step, cleanup, failure));
@@ -227,7 +316,14 @@ fn annotations<'a>(
                 redactor.scrub(&message),
             )
         })
-    })
+    });
+    let lifecycle = report
+        .lifecycle_failures()
+        .map(move |(level, phase, step, failure)| {
+            let message = format!("{phase}: step '{step}' {}", failure.message());
+            (level, format!("({phase})"), redactor.scrub(&message))
+        });
+    scenarios.chain(lifecycle)
 }
 
 /// `##vso[task.logissue ...]` lines for each failure.
@@ -291,6 +387,11 @@ pub fn render_json(report: &SuiteReport, redactor: &Redactor) -> String {
         "scenarios".into(),
         serde_json::to_value(&report.scenarios).unwrap_or_default(),
     );
+    for (key, steps) in [("setup", &report.setup), ("teardown", &report.teardown)] {
+        if !steps.is_empty() {
+            receipt.insert(key.into(), serde_json::to_value(steps).unwrap_or_default());
+        }
+    }
     to_json_string(Value::Object(receipt), redactor, true)
 }
 

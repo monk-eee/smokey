@@ -7,7 +7,10 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::redact::{ResolvedProfile, SecretValues};
-use super::schema::{Action, Expect, Extractor, RetryPolicy, Scenario, StepSpec, Suite};
+use super::schema::{
+    Action, Expect, Extractor, PollPolicy, RetryPolicy, Scenario, ScenarioKind, StepSpec, Suite,
+};
+use crate::driver::McpTransport;
 use crate::error::SmokeyError;
 
 /// Result of resolving one placeholder expression.
@@ -97,14 +100,20 @@ fn is_expression(expr: &str) -> bool {
         })
 }
 
-/// Runtime interpolation scope: `vars.*`, `secrets.*`, `matrix.*`, and `steps.<id>.*`.
+/// Runtime interpolation scope: `vars.*`, `secrets.*`, `matrix.*`, `steps.<id>.*`,
+/// `endpoints.*`, and `fixture.*`. Setup never exports values, keeping scenarios isolated.
 #[derive(Debug, Clone, Copy)]
 pub struct Scope<'a> {
     pub vars: &'a BTreeMap<String, Value>,
     pub secrets: &'a SecretValues,
     pub matrix: &'a BTreeMap<String, Value>,
-    pub steps: &'a BTreeMap<String, BTreeMap<String, Value>>,
+    pub steps: &'a StepOutputs,
+    pub endpoints: &'a BTreeMap<String, String>,
+    pub fixtures: &'a BTreeMap<String, Value>,
 }
+
+/// Extracted values keyed by step id, then variable name.
+pub type StepOutputs = BTreeMap<String, BTreeMap<String, Value>>;
 
 impl Scope<'_> {
     pub fn resolve(&self, expr: &str) -> Result<Lookup, SmokeyError> {
@@ -114,6 +123,8 @@ impl Scope<'_> {
         let root = match (namespace, name) {
             ("vars", Some(name)) => self.vars.get(name).cloned(),
             ("matrix", Some(name)) => self.matrix.get(name).cloned(),
+            ("fixture", Some(name)) => self.fixtures.get(name).cloned(),
+            ("endpoints", Some(name)) => self.endpoints.get(name).cloned().map(Value::String),
             ("secrets", Some(name)) => self
                 .secrets
                 .get(name)
@@ -123,7 +134,8 @@ impl Scope<'_> {
                 .and_then(|var| self.steps.get(step)?.get(var).cloned()),
             _ => {
                 return Err(SmokeyError::Template(format!(
-                    "unknown placeholder '{expr}' (use vars.*, secrets.*, matrix.*, or steps.<id>.*)"
+                    "unknown placeholder '{expr}' (use vars.*, secrets.*, matrix.*, fixture.*, \
+                     endpoints.*, or steps.<id>.*)"
                 )));
             }
         };
@@ -147,6 +159,12 @@ pub struct ExpandedSuite {
     pub profile: String,
     pub vars: BTreeMap<String, Value>,
     pub secrets: SecretValues,
+    pub endpoints: BTreeMap<String, String>,
+    pub fixtures: BTreeMap<String, Value>,
+    /// Empty when the profile disables setup (`run_setup: false`).
+    pub setup: Vec<ResolvedStep>,
+    /// Empty when the profile disables setup (`run_setup: false`).
+    pub teardown: Vec<ResolvedStep>,
     pub scenarios: Vec<ExpandedScenario>,
 }
 
@@ -165,6 +183,9 @@ impl ExpandedSuite {
 pub struct ExpandedScenario {
     pub id: String,
     pub base_id: String,
+    /// `title`, else `description`, else `id`.
+    pub title: String,
+    pub kind: ScenarioKind,
     pub tags: Vec<String>,
     pub matrix: BTreeMap<String, Value>,
     pub steps: Vec<ResolvedStep>,
@@ -180,6 +201,8 @@ pub struct ResolvedStep {
     pub extract: BTreeMap<String, Extractor>,
     pub retries: RetryPolicy,
     pub timeout_ms: u64,
+    /// When set, the step is re-run until its expectations pass (supersedes `retries`).
+    pub poll: Option<PollPolicy>,
 }
 
 /// Expands a validated suite against a resolved profile.
@@ -200,11 +223,35 @@ pub fn expand_suite(
             scenarios.push(case);
         }
     }
+    let lifecycle = |label: &str, steps: &[StepSpec]| {
+        steps
+            .iter()
+            .map(|step| resolve_step(suite, step, profile))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| SmokeyError::Template(format!("{label}: {}", error_detail(err))))
+    };
+    let (setup, teardown) = if profile.run_setup {
+        let declared = suite
+            .profiles
+            .get(&profile.name)
+            .and_then(|declared| declared.setup.as_deref())
+            .unwrap_or(suite.setup.as_slice());
+        (
+            lifecycle("setup", declared)?,
+            lifecycle("teardown", &suite.teardown)?,
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
     Ok(ExpandedSuite {
         name: suite.name.clone(),
         profile: profile.name.clone(),
         vars: profile.vars.clone(),
         secrets: profile.secrets.clone(),
+        endpoints: profile.endpoints.clone(),
+        fixtures: profile.fixtures.clone(),
+        setup,
+        teardown,
         scenarios,
     })
 }
@@ -229,17 +276,29 @@ fn expand_scenario(
         .map(|step| resolve_step(suite, step, profile))
         .transpose()
         .map_err(ctx)?;
+    let polls = steps.iter().any(|step| step.poll.is_some());
+    let kind = ScenarioKind::resolve(scenario.kind, steps.len(), polls);
     Ok(matrix_cases(&scenario.matrix)
         .into_iter()
         .map(|matrix| ExpandedScenario {
             id: case_id(&scenario.id, &matrix),
             base_id: scenario.id.clone(),
+            title: scenario_title(scenario).to_string(),
+            kind,
             tags: scenario.tags.clone(),
             matrix,
             steps: steps.clone(),
             finally: finally.clone(),
         })
         .collect())
+}
+
+pub(super) fn scenario_title(scenario: &Scenario) -> &str {
+    scenario
+        .title
+        .as_deref()
+        .or(scenario.description.as_deref())
+        .unwrap_or(&scenario.id)
 }
 
 fn error_detail(err: SmokeyError) -> String {
@@ -250,7 +309,7 @@ fn error_detail(err: SmokeyError) -> String {
 }
 
 /// Cartesian product over matrix keys in sorted order; the first key varies slowest.
-fn matrix_cases(matrix: &BTreeMap<String, Vec<Value>>) -> Vec<BTreeMap<String, Value>> {
+pub(super) fn matrix_cases(matrix: &BTreeMap<String, Vec<Value>>) -> Vec<BTreeMap<String, Value>> {
     matrix
         .iter()
         .fold(vec![BTreeMap::new()], |cases, (key, values)| {
@@ -267,7 +326,7 @@ fn matrix_cases(matrix: &BTreeMap<String, Vec<Value>>) -> Vec<BTreeMap<String, V
         })
 }
 
-fn case_id(base: &str, matrix: &BTreeMap<String, Value>) -> String {
+pub(super) fn case_id(base: &str, matrix: &BTreeMap<String, Value>) -> String {
     if matrix.is_empty() {
         return base.to_string();
     }
@@ -286,49 +345,81 @@ fn resolve_step(
     spec: &StepSpec,
     profile: &ResolvedProfile,
 ) -> Result<ResolvedStep, SmokeyError> {
-    let flat = flatten(suite, spec.clone(), &mut Vec::new())?;
+    let flat = flatten(suite, spec.clone())?;
     let id = flat.id.clone().unwrap_or_default();
     let mut action = flat.action().ok_or_else(|| {
         SmokeyError::Validation(format!("step '{id}' must resolve to exactly one protocol"))
     })?;
-    if let Action::Http(http) = &mut action {
-        for (name, value) in &profile.headers {
-            if !http
-                .headers
-                .keys()
-                .any(|key| key.eq_ignore_ascii_case(name))
-            {
-                http.headers.insert(name.clone(), value.clone());
+    match &mut action {
+        Action::Http(http) => {
+            if let Some(name) = http.endpoint.take() {
+                let base = endpoint_url(profile, &name)?;
+                http.url = Some(join_url(base, http.path.take().as_deref()));
+            }
+            for (name, value) in &profile.headers {
+                if !http
+                    .headers
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case(name))
+                {
+                    http.headers.insert(name.clone(), value.clone());
+                }
             }
         }
+        Action::Mcp(mcp) => {
+            if let Some(name) = mcp.endpoint.take() {
+                let base = endpoint_url(profile, &name)?;
+                mcp.transport = Some(McpTransport::StreamableHttp {
+                    endpoint: join_url(base, mcp.path.take().as_deref()),
+                    headers: BTreeMap::new(),
+                    protocol_version: None,
+                });
+            }
+        }
+        Action::Exec(_) => {}
     }
     Ok(ResolvedStep {
         id,
         action,
         expect: flat.expect.unwrap_or_default(),
         extract: flat.extract,
-        retries: flat.retries.unwrap_or(profile.retries),
+        retries: flat.retries.unwrap_or_else(|| profile.retries.clone()),
         timeout_ms: flat.timeout_ms.unwrap_or(profile.timeout_ms),
+        poll: flat.poll,
     })
 }
 
-/// Recursively inlines `use:` widgets, rejecting cycles via the instantiation stack.
-fn flatten(
-    suite: &Suite,
-    spec: StepSpec,
-    stack: &mut Vec<String>,
-) -> Result<StepSpec, SmokeyError> {
+fn endpoint_url<'a>(profile: &'a ResolvedProfile, name: &str) -> Result<&'a str, SmokeyError> {
+    profile
+        .endpoints
+        .get(name)
+        .map(String::as_str)
+        .ok_or_else(|| {
+            let known: Vec<&str> = profile.endpoints.keys().map(String::as_str).collect();
+            SmokeyError::Template(format!(
+                "unknown endpoint '{name}' for profile '{}' (defined: {known:?})",
+                profile.name
+            ))
+        })
+}
+
+/// Joins a base URL and optional path with exactly one `/` between them.
+fn join_url(base: &str, path: Option<&str>) -> String {
+    match path.filter(|path| !path.is_empty()) {
+        Some(path) => format!(
+            "{}/{}",
+            base.trim_end_matches('/'),
+            path.trim_start_matches('/')
+        ),
+        None => base.to_string(),
+    }
+}
+
+/// Inlines a `use:` widget (widgets are flat, so one level is all there is).
+pub(super) fn flatten(suite: &Suite, spec: StepSpec) -> Result<StepSpec, SmokeyError> {
     let Some(name) = spec.use_widget.clone() else {
         return Ok(spec);
     };
-    if stack.contains(&name) {
-        let mut chain = stack.clone();
-        chain.push(name);
-        return Err(SmokeyError::Template(format!(
-            "widget cycle detected: {}",
-            chain.join(" -> ")
-        )));
-    }
     let widget = suite
         .widgets
         .get(&name)
@@ -360,11 +451,13 @@ fn flatten(
             "widget '{name}' references undeclared parameter '{expr}'"
         ))),
     };
-    let body = interpolate_as(&widget.body, &resolve)?;
-    stack.push(name);
-    let base = flatten(suite, body, stack)?;
-    stack.pop();
-    overlay(base, spec)
+    let body: StepSpec = interpolate_as(&widget.body, &resolve)?;
+    if body.use_widget.is_some() {
+        return Err(SmokeyError::Template(format!(
+            "widget '{name}' cannot `use:` another widget (widgets are flat)"
+        )));
+    }
+    overlay(body, spec)
 }
 
 /// Applies a caller's `id`/`expect`/`extract`/`retries`/`timeout_ms` over an instantiated widget.
@@ -386,6 +479,7 @@ fn overlay(base: StepSpec, caller: StepSpec) -> Result<StepSpec, SmokeyError> {
         extract,
         retries: caller.retries.or(base.retries),
         timeout_ms: caller.timeout_ms.or(base.timeout_ms),
+        poll: caller.poll.or(base.poll),
     })
 }
 
@@ -427,6 +521,8 @@ mod tests {
             secrets: &SecretValues::default(),
             matrix: &BTreeMap::new(),
             steps: &steps,
+            endpoints: &BTreeMap::new(),
+            fixtures: &BTreeMap::new(),
         };
         scope.resolve(expr)
     }
