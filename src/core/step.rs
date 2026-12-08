@@ -39,6 +39,8 @@ struct AttemptOutcome {
     failures: Vec<AssertionFailure>,
     values: Option<BTreeMap<String, Value>>,
     retryable: bool,
+    /// The driver failed or timed out before producing a response.
+    transport_error: bool,
 }
 
 pub(super) fn millis(duration: Duration) -> u64 {
@@ -89,6 +91,12 @@ pub(super) async fn run_step(
                 poll.interval_ms
             }
             _ if report.attempts >= step.retries.attempts.max(1) => break,
+            _ if !step
+                .retries
+                .should_retry(outcome.transport_error, report.status) =>
+            {
+                break;
+            }
             _ => step.retries.backoff_ms,
         };
         if wait > 0 {
@@ -114,6 +122,7 @@ async fn attempt(
         failures: Vec::new(),
         values: None,
         retryable: true,
+        transport_error: false,
     };
     let (request, expect) = match render(step, scope, timeout_ms) {
         Ok(rendered) => rendered,
@@ -133,10 +142,12 @@ async fn attempt(
                 timeout_ms,
             };
             outcome.failures.push(error("timeout", err));
+            outcome.transport_error = true;
             return outcome;
         }
         Ok(Err(err)) => {
             outcome.failures.push(error("driver", err));
+            outcome.transport_error = true;
             return outcome;
         }
         Ok(Ok(response)) => response,
@@ -178,7 +189,9 @@ fn record(
     report.status = response.and_then(|response| response.status);
     report.exit_code = response.and_then(|response| response.exit_code);
     report.latency_ms = response.map(|response| response.latency_ms);
-    report.body_sha256 = response.map(|response| sha256_hex(response.body.as_bytes()));
+    // Digest the redacted body so a receipt can never confirm a guessed secret value.
+    report.body_sha256 =
+        response.map(|response| sha256_hex(redactor.scrub(&response.body).as_bytes()));
     report.assertions = outcome
         .assertions
         .iter()
@@ -275,16 +288,16 @@ fn render(
     Ok((request, expect))
 }
 
-/// `METHOD target` without query strings, fragments, user-info, arguments, or bodies.
+/// `METHOD origin`: never paths, query strings, user-info, arguments, or bodies.
 fn request_summary(request: &StepRequest) -> String {
     match request {
         StepRequest::Http(http) => {
             let method = format!("{:?}", http.method).to_ascii_uppercase();
-            format!("{method} {}", url_target(&http.url, true))
+            format!("{method} {}", url_target(&http.url, false))
         }
         StepRequest::Mcp(mcp) => {
             let target = match &mcp.transport {
-                McpTransport::StreamableHttp { endpoint, .. } => url_target(endpoint, true),
+                McpTransport::StreamableHttp { endpoint, .. } => url_target(endpoint, false),
                 McpTransport::Stdio { command, .. } => format!("stdio:{command}"),
             };
             match &mcp.tool {

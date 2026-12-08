@@ -10,14 +10,22 @@ use crate::error::SmokeyError;
 
 /// Names referenced by a set of steps, grouped by namespace.
 #[derive(Debug, Clone, Default)]
-struct References {
-    fixtures: BTreeSet<String>,
-    endpoints: BTreeSet<String>,
-    secrets: BTreeSet<String>,
+pub(super) struct References {
+    pub fixtures: BTreeSet<String>,
+    pub endpoints: BTreeSet<String>,
+    pub secrets: BTreeSet<String>,
 }
 
 impl References {
-    fn scan(&mut self, spec: &StepSpec) -> Result<(), SmokeyError> {
+    pub fn merge(&mut self, other: &Self) {
+        self.fixtures.extend(other.fixtures.iter().cloned());
+        self.endpoints.extend(other.endpoints.iter().cloned());
+        self.secrets.extend(other.secrets.iter().cloned());
+    }
+
+    /// Records named `endpoint:` fields and `{{ fixture.* }}` / `{{ endpoints.* }}` /
+    /// `{{ secrets.* }}` placeholders anywhere in `spec`.
+    pub fn scan(&mut self, spec: &StepSpec) -> Result<(), SmokeyError> {
         let named = spec
             .http
             .as_ref()
@@ -53,10 +61,14 @@ impl References {
 
 /// Verifies every profile binds everything the suite references, listing all drift at once.
 ///
+/// Runs full suite validation first, so invalid `poll:` bounds, `retries.attempts: 0`, and
+/// `fstop.clean: true` without `fstop.teardown: true` are rejected here too.
+///
 /// Profiles with an `fstop:` block are exempt from endpoint checks (FSTOP discovers them), and
 /// their `fstop.endpoint_var` counts as a bound variable. Setup/teardown references are only
 /// checked for profiles that run them.
 pub fn validate_all_profiles(suite: &Suite) -> Result<(), SmokeyError> {
+    suite.validate()?;
     let mut shared = References::default();
     let scenario_steps = suite
         .scenarios

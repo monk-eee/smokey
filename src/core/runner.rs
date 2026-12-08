@@ -1,5 +1,7 @@
-//! Suite orchestration: profile-gated setup, isolated (optionally tag-filtered and
+//! Suite orchestration: profile-gated setup, isolated (optionally selected by id/tag and
 //! deterministically shuffled) scenarios with `finally` cleanup, and best-effort teardown.
+//!
+//! Setup provisions environment state only: its extracted values never reach scenarios.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -20,6 +22,8 @@ pub const SETUP_BLOCKED_STEP: &str = "(setup)";
 /// Run-time selection, ordering, and provenance options.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunOptions {
+    /// Run only scenarios whose expanded `id` or `base_id` is listed (all when empty).
+    pub scenarios: Vec<String>,
     /// Run only scenarios carrying at least one of these tags (all when empty).
     pub tags: Vec<String>,
     /// Deterministically permutes execution order; reports keep declared order.
@@ -32,6 +36,7 @@ pub struct RunOptions {
 impl Default for RunOptions {
     fn default() -> Self {
         Self {
+            scenarios: Vec::new(),
             tags: Vec::new(),
             shuffle_seed: None,
             suite_sha256: None,
@@ -50,7 +55,7 @@ pub async fn run_suite(
     execute(suite, &order, driver, redactor, &RunOptions::default()).await
 }
 
-/// Runs the suite under `options`, failing if a tag filter matches no scenario.
+/// Runs the suite under `options`, failing if a selector or tag filter matches no scenario.
 pub async fn run_suite_with(
     suite: &ExpandedSuite,
     driver: &dyn StepDriver,
@@ -61,26 +66,54 @@ pub async fn run_suite_with(
     Ok(execute(suite, &order, driver, redactor, options).await)
 }
 
-/// Selects scenario indices by tag and applies the optional deterministic shuffle.
+/// Selects scenario indices by `--scenario` and `--tag` and applies the optional shuffle.
+///
+/// Every scenario selector must match at least one expanded scenario, and the combined
+/// selection must be non-empty, so a typo can never green-pass a run.
 pub fn plan(suite: &ExpandedSuite, options: &RunOptions) -> Result<Vec<usize>, SmokeyError> {
+    let selected = |scenario: &ExpandedScenario| {
+        options.scenarios.is_empty()
+            || options
+                .scenarios
+                .iter()
+                .any(|wanted| *wanted == scenario.id || *wanted == scenario.base_id)
+    };
+    let unmatched: Vec<&str> = options
+        .scenarios
+        .iter()
+        .filter(|wanted| {
+            !suite
+                .scenarios
+                .iter()
+                .any(|scenario| **wanted == scenario.id || **wanted == scenario.base_id)
+        })
+        .map(String::as_str)
+        .collect();
+    if !unmatched.is_empty() {
+        let available: Vec<&str> = suite.scenarios.iter().map(|s| s.id.as_str()).collect();
+        return Err(SmokeyError::Validation(format!(
+            "no scenarios match selector(s) {unmatched:?} (available: {available:?})"
+        )));
+    }
+    let tagged = |scenario: &ExpandedScenario| {
+        options.tags.is_empty() || scenario.tags.iter().any(|tag| options.tags.contains(tag))
+    };
     let mut order: Vec<usize> = suite
         .scenarios
         .iter()
         .enumerate()
-        .filter(|(_, scenario)| {
-            options.tags.is_empty() || scenario.tags.iter().any(|tag| options.tags.contains(tag))
-        })
+        .filter(|(_, scenario)| selected(scenario) && tagged(scenario))
         .map(|(index, _)| index)
         .collect();
-    if order.is_empty() && !options.tags.is_empty() {
+    if order.is_empty() {
         let available: BTreeSet<&str> = suite
             .scenarios
             .iter()
             .flat_map(|scenario| scenario.tags.iter().map(String::as_str))
             .collect();
         return Err(SmokeyError::Validation(format!(
-            "no scenarios match tag(s) {:?} (available tags: {available:?})",
-            options.tags
+            "no scenarios match tag(s) {:?} with selector(s) {:?} (available tags: {available:?})",
+            options.tags, options.scenarios
         )));
     }
     if let Some(seed) = options.shuffle_seed {
@@ -124,8 +157,7 @@ async fn execute(
         redactor,
     };
     let no_matrix = BTreeMap::new();
-    let none = StepOutputs::new();
-    let (setup, setup_outputs) = ctx.chain(&suite.setup, &no_matrix, &none, false).await;
+    let (setup, _) = ctx.chain(&suite.setup, &no_matrix, false).await;
     let blocked_by = setup
         .iter()
         .find(|step| step.outcome != Outcome::Passed)
@@ -137,7 +169,7 @@ async fn execute(
         };
         let report = match &blocked_by {
             Some(step) => blocked(scenario, step),
-            None => ctx.scenario(scenario, &setup_outputs).await,
+            None => ctx.scenario(scenario).await,
         };
         scenarios.push((index, report));
     }
@@ -146,9 +178,7 @@ async fn execute(
         .map(|(_, report)| report.id.clone())
         .collect();
     scenarios.sort_by_key(|(index, _)| *index);
-    let (teardown, _) = ctx
-        .chain(&suite.teardown, &no_matrix, &setup_outputs, true)
-        .await;
+    let (teardown, _) = ctx.chain(&suite.teardown, &no_matrix, true).await;
     SuiteReport {
         suite: suite.name.clone(),
         profile: suite.profile.clone(),
@@ -199,14 +229,12 @@ struct Context<'a> {
 
 impl Context<'_> {
     /// Runs a scenario with fresh step outputs so extractions never leak across scenarios.
-    async fn scenario(&self, scenario: &ExpandedScenario, setup: &StepOutputs) -> ScenarioReport {
+    async fn scenario(&self, scenario: &ExpandedScenario) -> ScenarioReport {
         let started = Instant::now();
-        let (mut steps, outputs) = self
-            .chain(&scenario.steps, &scenario.matrix, setup, false)
-            .await;
+        let (mut steps, outputs) = self.chain(&scenario.steps, &scenario.matrix, false).await;
         let failed = steps.iter().any(|step| step.outcome != Outcome::Passed);
         if let Some(cleanup) = &scenario.finally {
-            let (mut report, _) = self.step(cleanup, &scenario.matrix, &outputs, setup).await;
+            let (mut report, _) = self.step(cleanup, &scenario.matrix, &outputs).await;
             report.cleanup = true;
             steps.push(report);
         }
@@ -229,7 +257,6 @@ impl Context<'_> {
         &self,
         steps: &[ResolvedStep],
         matrix: &BTreeMap<String, Value>,
-        setup: &StepOutputs,
         best_effort: bool,
     ) -> (Vec<StepReport>, StepOutputs) {
         let mut outputs = StepOutputs::new();
@@ -240,7 +267,7 @@ impl Context<'_> {
                 reports.push(StepReport::new(step.id.clone(), Outcome::Skipped));
                 continue;
             }
-            let (report, values) = self.step(step, matrix, &outputs, setup).await;
+            let (report, values) = self.step(step, matrix, &outputs).await;
             failed |= report.outcome != Outcome::Passed;
             if let Some(values) = values {
                 outputs.insert(step.id.clone(), values);
@@ -255,14 +282,12 @@ impl Context<'_> {
         step: &ResolvedStep,
         matrix: &BTreeMap<String, Value>,
         outputs: &StepOutputs,
-        setup: &StepOutputs,
     ) -> (StepReport, Option<BTreeMap<String, Value>>) {
         let scope = Scope {
             vars: &self.suite.vars,
             secrets: &self.suite.secrets,
             matrix,
             steps: outputs,
-            setup,
             endpoints: &self.suite.endpoints,
             fixtures: &self.suite.fixtures,
         };

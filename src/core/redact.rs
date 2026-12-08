@@ -147,7 +147,8 @@ pub fn resolve_profile(
             .unwrap_or(DEFAULT_TIMEOUT_MS),
         retries: profile
             .retries
-            .or(suite.defaults.retries)
+            .clone()
+            .or_else(|| suite.defaults.retries.clone())
             .unwrap_or_default(),
         headers: suite.defaults.headers.clone(),
         fstop: profile.fstop.clone(),

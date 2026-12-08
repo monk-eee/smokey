@@ -12,9 +12,9 @@ use smokey::core::report::{
 };
 use smokey::core::schema::{Action, Expect, Extractor, StatusExpect};
 use smokey::core::{
-    ExpandedSuite, Outcome, PROOF_SCHEMA, Redactor, RunOptions, SuiteReport, expand_suite,
-    parse_suite, render_proof_json, resolve_profile, run_suite, run_suite_with, sha256_hex,
-    validate_all_profiles,
+    ExpandedSuite, LIST_SCHEMA, Outcome, PROOF_SCHEMA, Redactor, RunOptions, ScenarioKind,
+    SuiteReport, expand_suite, list_suite, parse_suite, render_proof_json, resolve_profile,
+    run_suite, run_suite_with, sha256_hex, validate_all_profiles,
 };
 use smokey::{
     HttpAuth, HttpBody, HttpMethod, McpTransport, SmokeyError, StepDriver, StepRequest,
@@ -102,9 +102,10 @@ widgets:
       status: "{{ code }}"
   authed-get:
     params: { path: null }
-    use: health-check
-    with: { path: "{{ path }}" }
+    http:
+      url: "{{ vars.base_url }}{{ path }}"
     expect:
+      status: 200
       headers: { X-Trace: { present: true } }
 scenarios:
   - id: health
@@ -407,6 +408,18 @@ fn rejects_invalid_suites_with_clear_errors() {
             format!("setup:\n  - http: {{ url: x }}\n{one}"),
             "setup: every chained step needs an `id`",
         ),
+        (
+            "scenarios:\n  - id: a\n    steps: [{ id: s, http: { url: x } }]\n    cleanup: { id: c, http: { url: y } }\n".into(),
+            r#"inline step fields ["cleanup"]"#,
+        ),
+        (
+            format!("profiles: {{ p: {{ fstop: {{ pack: ./pack.yaml, clean: true }} }} }}\n{one}"),
+            "fstop.clean: true requires fstop.teardown: true",
+        ),
+        (
+            format!("{one}    retries: {{ attempts: 0 }}\n"),
+            "retries.attempts must be at least 1",
+        ),
     ];
     for (body, needle) in &cases {
         let err = parse_suite(&suite_with(body)).expect_err(body);
@@ -424,16 +437,17 @@ fn rejects_invalid_suites_with_clear_errors() {
 }
 
 #[test]
-fn widgets_require_params_and_reject_cycles() {
+fn widgets_are_flat_and_require_params() {
     let expand = |body: &str| -> Result<ExpandedSuite, SmokeyError> {
         let suite = parse_suite(&suite_with(&format!("profiles: {{ local: {{}} }}\n{body}")))?;
         let profile = resolve_profile(&suite, "local", &lookup)?;
         expand_suite(&suite, &profile)
     };
-    let cycle = "widgets:\n  a: { use: b }\n  b: { use: a }\nscenarios:\n  - id: s\n    use: a\n";
-    let err = expand(cycle).expect_err("cycle");
+    let nested =
+        "widgets:\n  a: { http: { url: x } }\n  b: { use: a }\nscenarios:\n  - id: s\n    use: b\n";
+    let err = expand(nested).expect_err("nested widget");
     assert!(
-        matches!(&err, SmokeyError::Template(m) if m.contains("a -> b -> a")),
+        matches!(&err, SmokeyError::Validation(m) if m.contains("widget 'b': widgets are flat")),
         "{err}"
     );
     let cases = [
@@ -856,24 +870,26 @@ setup:
     extract: { item: json:$.id }
 teardown:
   - id: purge
-    http: { method: DELETE, url: "http://x/items/{{ setup.seed.item }}" }
+    http: { method: DELETE, url: "http://x/purge" }
   - id: after
     http: { url: "http://x/after" }
 profiles:
-  local: {}
-  prod: { run_setup: false }
+  local: { fixtures: { item: 42 } }
+  prod: { run_setup: false, fixtures: { item: 42 } }
 scenarios:
   - id: read
     tags: [smoke]
     steps:
       - id: get
-        http: { url: "http://x/items/{{ setup.seed.item }}" }
+        http: { url: "http://x/items/{{ fixture.item }}" }
         extract: { name: json:$.name }
   - id: isolated
     http: { url: "http://x/name/{{ steps.get.name }}" }
   - id: plain
     tags: [smoke, fast]
     http: { url: "http://x/plain" }
+  - id: setup-leak
+    http: { url: "http://x/{{ setup.seed.item }}" }
 "#;
 
 fn lifecycle_handler(request: &StepRequest, _: usize) -> Result<StepResponse, SmokeyError> {
@@ -902,13 +918,20 @@ async fn setup_runs_before_scenarios_and_teardown_is_best_effort() {
             "http://x/seed",
             "http://x/items/42",
             "http://x/plain",
-            "http://x/items/42",
+            "http://x/purge",
             "http://x/after"
         ]
     );
-    // Step extractions never leak across scenarios.
+    // Neither other scenarios' extractions nor setup extractions reach a scenario.
     let isolated = &report.scenarios[1].steps[0];
     assert_eq!(isolated.failures[0].check, "template");
+    let leak = &report.scenarios[3].steps[0].failures[0];
+    assert_eq!(leak.check, "template");
+    assert!(
+        leak.observed
+            .contains("unknown placeholder 'setup.seed.item'"),
+        "{leak:?}"
+    );
     assert_eq!(report.setup[0].outcome, Outcome::Passed);
     let teardown: Vec<Outcome> = report.teardown.iter().map(|s| s.outcome).collect();
     assert_eq!(teardown, [Outcome::Failed, Outcome::Passed]);
@@ -943,19 +966,19 @@ async fn failed_setup_blocks_every_scenario_but_still_tears_down() {
     let redactor = Redactor::default();
     let report = run_suite(&expanded(LIFECYCLE), &driver, &redactor).await;
     assert!(!report.passed());
-    assert_eq!(report.failed_count(), 3);
+    assert_eq!(report.failed_count(), 4);
     let first = &report.scenarios[0];
     assert_eq!(first.steps[0].id, "(setup)");
     assert_eq!(first.steps[1].outcome, Outcome::Skipped);
     assert_eq!(render_fstop_suite(&report, &redactor), r#"{"passed":[]}"#);
     assert_eq!(report.teardown.len(), 2);
-    assert_eq!(report.teardown[0].failures[0].check, "template");
+    assert_eq!(report.teardown[0].failures[0].check, "driver");
     let urls: Vec<String> = driver
         .requests()
         .iter()
         .map(|r| url(r).to_string())
         .collect();
-    assert_eq!(urls, ["http://x/seed", "http://x/after"]);
+    assert_eq!(urls, ["http://x/seed", "http://x/purge", "http://x/after"]);
 }
 
 const POLL: &str = r#"
@@ -1098,11 +1121,16 @@ async fn proof_receipt_is_canonical_structured_and_redacted() {
     assert!(proof["started_at_ms"].as_u64().is_some_and(|ms| ms > 0));
 
     let call = &proof["scenarios"][1]["steps"][0];
-    assert_eq!(call["request_summary"], "GET http://x/bad");
+    assert_eq!(call["request_summary"], "GET http://x");
     assert_eq!(call["status"], 200);
     assert_eq!(call["latency_ms"], 5);
     let body = format!("{INJECTION} token={SECRET}");
-    assert_eq!(call["body_sha256"], sha256_hex(body.as_bytes()));
+    // Digest of the redacted body, so it can never confirm a guessed secret.
+    assert_eq!(
+        call["body_sha256"],
+        sha256_hex(redactor.scrub(&body).as_bytes())
+    );
+    assert_ne!(call["body_sha256"], sha256_hex(body.as_bytes()));
     assert_eq!(call["attempts"]["count"], 1);
     assert_eq!(call["attempts"]["trace"][0]["passed"], false);
     assert_eq!(call["assertions"][0]["check"], "body_contains");
@@ -1118,4 +1146,238 @@ async fn proof_receipt_is_canonical_structured_and_redacted() {
     assert_eq!(ok["outcome"], "passed");
     assert_eq!(ok["failure_context"], Value::Null);
     assert_eq!(proof["scenarios"][1]["steps"][1]["cleanup"], true);
+}
+
+#[test]
+fn validate_all_profiles_enforces_lifecycle_poll_and_retry_bounds() {
+    let yaml = suite_with(
+        "profiles:\n  dev: { fstop: { pack: ./pack.yaml, teardown: true, clean: true } }\nscenarios:\n  - id: a\n    http: { url: x }\n    poll: { interval_ms: 5, timeout_ms: 50 }\n",
+    );
+    let parsed = parse_suite(&yaml).expect("suite");
+    validate_all_profiles(&parsed).expect("valid");
+    let mut unsafe_clean = parsed.clone();
+    if let Some(fstop) = unsafe_clean
+        .profiles
+        .get_mut("dev")
+        .and_then(|p| p.fstop.as_mut())
+    {
+        fstop.teardown = false;
+    }
+    let err = validate_all_profiles(&unsafe_clean).expect_err("clean without teardown");
+    assert!(
+        err.to_string()
+            .contains("fstop.clean: true requires fstop.teardown: true")
+    );
+    let mut zero_poll = parsed.clone();
+    if let Some(poll) = zero_poll.scenarios[0].steps[0].poll.as_mut() {
+        poll.timeout_ms = 0;
+    }
+    let err = validate_all_profiles(&zero_poll).expect_err("zero poll");
+    assert!(err.to_string().contains("greater than 0"), "{err}");
+}
+
+#[tokio::test]
+async fn retry_filters_only_retry_matching_failures() {
+    let run = |retries: &'static str| async move {
+        let yaml = format!(
+            "apiVersion: smokey.dev/v1\nkind: Suite\nname: r\nprofiles: {{ local: {{}} }}\nscenarios:\n  - id: s\n    http: {{ url: 'http://x/s' }}\n    expect: {{ status: 200 }}\n{retries}"
+        );
+        let driver = MockDriver::new(|_, call| match call {
+            0 => Err(SmokeyError::Driver {
+                driver: "http",
+                message: "reset".into(),
+            }),
+            1 => Ok(http_json(503, json!({}))),
+            2 => Ok(http_json(500, json!({}))),
+            _ => Ok(http_json(200, json!({}))),
+        });
+        let report = run_suite(&expanded(&yaml), &driver, &Redactor::default()).await;
+        let step = report.scenarios[0].steps[0].clone();
+        (step.outcome, step.attempts)
+    };
+    // Omitted policy: a single attempt.
+    assert_eq!(run("").await, (Outcome::Failed, 1));
+    // Unfiltered policy retries every failure.
+    assert_eq!(
+        run("    retries: { attempts: 4 }\n").await,
+        (Outcome::Passed, 4)
+    );
+    // Status-only filter does not retry transport errors.
+    assert_eq!(
+        run("    retries: { attempts: 4, on_status: [503] }\n").await,
+        (Outcome::Failed, 1)
+    );
+    // Transport + 503 retries, but a 500 is not retryable.
+    assert_eq!(
+        run("    retries: { attempts: 4, on_status: [503], on_transport_error: true }\n").await,
+        (Outcome::Failed, 3)
+    );
+}
+
+const DISCOVERY: &str = r#"
+apiVersion: smokey.dev/v1
+kind: Suite
+name: catalog
+profiles:
+  fstop:
+    fstop: { pack: ./fstop/pack.yaml, teardown: true }
+    secrets: { token: env:SMOKEY_LIST_NEVER_SET }
+  production:
+    run_setup: false
+    endpoints: { api: "https://api.example", mcp: "https://mcp.example" }
+    secrets: { token: env:SMOKEY_LIST_NEVER_SET }
+widgets:
+  mcp-search:
+    params: { query: null }
+    mcp:
+      endpoint: mcp
+      path: /mcp
+      method: tools/call
+      tool: search
+      params: { query: "{{ query }}", locale: "{{ matrix.locale }}" }
+setup:
+  - id: seed
+    http: { method: POST, endpoint: seeder, json: "{{ fixture.seed_doc }}" }
+scenarios:
+  - id: search-matrix
+    tags: [smoke]
+    matrix: { locale: [en-us, de-de], query: [rust] }
+    use: mcp-search
+    with: { query: "{{ matrix.query }}" }
+  - id: item-visible
+    title: Item visible via API and MCP
+    tags: [probe]
+    steps:
+      - id: api-get
+        http:
+          endpoint: api
+          path: "/items/{{ fixture.item_id }}"
+          headers: { Authorization: "Bearer {{ secrets.token }}" }
+      - id: mcp-check
+        use: mcp-search
+        with: { query: "{{ fixture.item_id }}" }
+  - id: job
+    description: Async job completes
+    kind: proof
+    http: { url: "{{ endpoints.api }}/jobs" }
+    poll: { interval_ms: 10, timeout_ms: 100 }
+  - id: cli
+    exec: { command: echo }
+"#;
+
+#[test]
+fn list_suite_describes_expanded_scenarios_offline_without_secrets() {
+    let suite = parse_suite(DISCOVERY).expect("suite");
+    // Runs cannot resolve the secret, yet discovery never touches it.
+    assert!(matches!(
+        resolve_profile(&suite, "production", &|_: &str| None),
+        Err(SmokeyError::MissingSecret { .. })
+    ));
+    let list = list_suite(&suite, Some("production")).expect("list");
+    let doc = serde_json::to_value(&list).expect("json");
+    assert_eq!(doc["schema"], LIST_SCHEMA);
+    assert_eq!(doc["suite"], "catalog");
+    assert_eq!(doc["profile"], "production");
+    // `run_setup: false` drops setup-only requirements (`seeder`, `seed_doc`).
+    assert_eq!(doc["required_endpoints"], json!(["api", "mcp"]));
+    assert_eq!(doc["required_fixtures"], json!(["item_id"]));
+    let ids: Vec<&str> = list.scenarios.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "search-matrix[locale=en-us,query=rust]",
+            "search-matrix[locale=de-de,query=rust]",
+            "item-visible",
+            "job",
+            "cli"
+        ]
+    );
+    assert_eq!(
+        doc["scenarios"][0],
+        json!({
+            "id": "search-matrix[locale=en-us,query=rust]",
+            "base_id": "search-matrix",
+            "title": "search-matrix",
+            "kind": "smoke",
+            "tags": ["smoke"],
+            "endpoints": ["mcp"],
+            "steps": [{"id": "search-matrix", "protocol": "mcp", "endpoint": "mcp"}]
+        })
+    );
+    let item = &doc["scenarios"][2];
+    assert_eq!(item["title"], "Item visible via API and MCP");
+    assert_eq!(item["kind"], "scenario");
+    assert_eq!(item["endpoints"], json!(["api", "mcp"]));
+    assert_eq!(item["steps"][0]["protocol"], "http");
+    assert_eq!(item["steps"][0]["endpoint"], "api");
+    let job = &doc["scenarios"][3];
+    assert_eq!(
+        (job["title"].as_str(), job["kind"].as_str()),
+        (Some("Async job completes"), Some("proof"))
+    );
+    assert_eq!(job["steps"][0]["endpoint"], "api");
+    let cli = &doc["scenarios"][4];
+    assert_eq!(cli["kind"], "smoke");
+    assert_eq!(
+        cli["steps"][0],
+        json!({"id": "cli", "protocol": "exec", "endpoint": null})
+    );
+    assert!(!doc.to_string().contains("SMOKEY_LIST_NEVER_SET"));
+
+    // Setup runs for the fstop profile, so its endpoint and fixture become requirements.
+    let fstop = list_suite(&suite, Some("fstop")).expect("list");
+    assert_eq!(fstop.required_endpoints, ["api", "mcp", "seeder"]);
+    assert_eq!(fstop.required_fixtures, ["item_id", "seed_doc"]);
+    assert_eq!(list_suite(&suite, None).expect("list").profile, None);
+    assert!(matches!(
+        list_suite(&suite, Some("nope")),
+        Err(SmokeyError::MissingProfile(_))
+    ));
+    let poll_kind = DISCOVERY.replace("    kind: proof\n", "");
+    let inferred = list_suite(&parse_suite(&poll_kind).expect("suite"), None).expect("list");
+    assert_eq!(inferred.scenarios[3].kind, ScenarioKind::Scenario);
+}
+
+#[tokio::test]
+async fn scenario_selectors_match_exact_or_base_ids() {
+    let suite = expanded(SUITE);
+    let redactor = Redactor::new([SECRET]);
+    let select = |scenarios: &[&str], tags: &[&str]| RunOptions {
+        scenarios: scenarios.iter().map(|s| s.to_string()).collect(),
+        tags: tags.iter().map(|s| s.to_string()).collect(),
+        ..RunOptions::default()
+    };
+    let ids = |report: &SuiteReport| -> Vec<String> {
+        report.scenarios.iter().map(|s| s.id.clone()).collect()
+    };
+    let run = |options: RunOptions| {
+        let suite = suite.clone();
+        let redactor = redactor.clone();
+        async move {
+            let driver = MockDriver::new(chain_handler);
+            run_suite_with(&suite, &driver, &redactor, &options).await
+        }
+    };
+    let exact = run(select(&["search[locale=de-de,page=2]"], &[]))
+        .await
+        .expect("exact");
+    assert_eq!(ids(&exact), ["search[locale=de-de,page=2]"]);
+    let base = run(select(&["search", "health"], &[])).await.expect("base");
+    assert_eq!(ids(&base).len(), 5);
+    assert_eq!(ids(&base)[0], "health");
+    let composed = run(select(&["health", "chain"], &["chain"]))
+        .await
+        .expect("composed");
+    assert_eq!(ids(&composed), ["chain"]);
+    let err = run(select(&["health", "helth"], &[]))
+        .await
+        .expect_err("typo");
+    assert!(
+        matches!(&err, SmokeyError::Validation(m) if m.contains(r#"selector(s) ["helth"]"#)),
+        "{err}"
+    );
+    let err = run(select(&["search"], &["chain"]))
+        .await
+        .expect_err("empty intersection");
+    assert!(matches!(err, SmokeyError::Validation(_)));
 }
