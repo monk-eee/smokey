@@ -44,8 +44,8 @@ All tiers use the same flat widget shape (explicit `params:` plus one `http:` / 
 
 | Tier | Source | Naming | Status |
 | --- | --- | --- | --- |
-| 1. Built-in widget library | Shipped inside the `smokey` binary as canonical YAML (for example `health-check`, `authenticated-get`, `mcp-tool-call`, `mcp-tools-list`) | Reserved `smokey-` prefix (`use: smokey-health-check`) | Proposed (Track G) |
-| 2. Service-local widgets | `widgets:` in `smokey/suite.yaml` or included `smokey/widgets/*.yaml` fragments | Any identifier without the reserved prefix | Proposed (Track F2) |
+| 1. Built-in widget library | Shipped inside the `smokey` binary as canonical YAML: `smokey-http-health`, `smokey-http-json-get`, `smokey-mcp-tools-list` | Reserved `smokey-` prefix (`use: smokey-http-health`) | Implemented (Track G) |
+| 2. Service-local widgets | `widgets:` in `smokey/suite.yaml` or included `smokey/widgets/*.yaml` fragments | Any identifier without the reserved prefix | Implemented (Track F2) |
 | 3. Versioned org widget packs | Pinned, versioned packs shared across an organization's repositories | To be designed in a later ADR | Deferred |
 
 - Local widgets cannot shadow a built-in name.
@@ -76,5 +76,5 @@ The cost is that large suites need explicit include lists and that teams wanting
 | Track | Scope | Prerequisites | PR | Status |
 | --- | --- | --- | --- | --- |
 | Track F0 | This ADR and the matching specification sections | None | #6 | In review |
-| Track F2 | `src/core/` static `include:` resolution with `SuiteFragment` documents, flat-widget enforcement, and duplicate detection | Track A, Track F0 | TBD | Planned |
-| Track G | Built-in widget library embedded in the binary with the reserved `smokey-` prefix | Track F2 | TBD | Planned |
+| Track F2 | `src/core/` static `include:` resolution with `SuiteFragment` documents, flat-widget enforcement, and duplicate detection | Track A, Track F0 | Track G PR | In review |
+| Track G | Built-in widget library embedded in the binary with the reserved `smokey-` prefix | Track F2 | Track G PR | In review |

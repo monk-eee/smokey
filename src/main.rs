@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
 use smokey::core::{
-    CiMode, LintSeverity, SUITE_API_VERSION, Suite, lint_suite, list_suite, parse_suite,
+    CiMode, LintSeverity, SUITE_API_VERSION, Suite, lint_suite, list_suite, load_suite_from_path,
     render_lint_ci, render_lint_console, render_lint_json, validate_all_profiles,
 };
 use smokey::error::SmokeyError;
@@ -97,10 +97,11 @@ async fn main() -> ExitCode {
     })
 }
 
+/// Loads a suite and its static `include:` fragments (ADR-0007).
 fn load(path: &Path) -> Result<Suite> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("cannot read suite {}", path.display()))?;
-    Ok(parse_suite(&text)?)
+    let loaded = load_suite_from_path(path)
+        .with_context(|| format!("cannot load suite {}", path.display()))?;
+    Ok(loaded.suite)
 }
 
 fn check(path: &Path, profile: Option<&str>) -> Result<ExitCode> {

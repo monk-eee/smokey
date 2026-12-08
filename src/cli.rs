@@ -13,8 +13,8 @@ use smokey::core::report::{
     render_ado, render_console, render_fstop_suite, render_github, render_junit,
 };
 use smokey::core::{
-    EnvSecretSource, Redactor, ResolvedProfile, RunOptions, Suite, SuiteReport, expand_suite,
-    parse_suite, render_proof_json, resolve_profile, run_suite_with, sha256_hex,
+    EnvSecretSource, LoadedSuite, Redactor, ResolvedProfile, RunOptions, SuiteReport, expand_suite,
+    load_suite_from_path, render_proof_json, resolve_profile, run_suite_with,
 };
 use smokey::drivers::exec::ExecDriver;
 use smokey::drivers::fstop::{FstopCliAdapter, resolve_endpoint_vars, resolve_named_endpoints};
@@ -165,14 +165,11 @@ fn lifecycle_config(args: &RunArgs, declared: Option<FstopConfig>) -> Result<Opt
 
 /// Executes `smokey run`; the exit code is success only when every selected scenario passed.
 pub async fn run(args: &RunArgs) -> Result<ExitCode> {
-    let bytes = std::fs::read(&args.suite)
-        .with_context(|| format!("cannot read suite {}", args.suite.display()))?;
-    let text = std::str::from_utf8(&bytes).context("suite file is not UTF-8")?;
-    let suite = parse_suite(text)?;
-    let mut profile = resolve_profile(&suite, &args.profile, &EnvSecretSource)?;
+    let loaded = load_suite_from_path(&args.suite)?;
+    let mut profile = resolve_profile(&loaded.suite, &args.profile, &EnvSecretSource)?;
     let redactor = profile.redactor();
     let Some(cfg) = lifecycle_config(args, profile.fstop.clone())? else {
-        return execute(args, &suite, &profile, &bytes, &redactor).await;
+        return execute(args, &loaded, &profile, &redactor).await;
     };
     let adapter = FstopCliAdapter;
     let found = adapter
@@ -193,7 +190,7 @@ pub async fn run(args: &RunArgs) -> Result<ExitCode> {
         profile.vars.insert(name, Value::String(url));
     }
     let profile = profile.with_endpoints(&resolve_named_endpoints(&cfg, &found));
-    let outcome = execute(args, &suite, &profile, &bytes, &redactor).await;
+    let outcome = execute(args, &loaded, &profile, &redactor).await;
     // Teardown runs whatever the suite outcome; its failure fails the run.
     let down = adapter.tear_down(&found.project, &cfg).await;
     match (outcome, down) {
@@ -205,12 +202,11 @@ pub async fn run(args: &RunArgs) -> Result<ExitCode> {
 
 async fn execute(
     args: &RunArgs,
-    suite: &Suite,
+    loaded: &LoadedSuite,
     profile: &ResolvedProfile,
-    bytes: &[u8],
     redactor: &Redactor,
 ) -> Result<ExitCode> {
-    let expanded = expand_suite(suite, profile).map_err(|err| scrubbed(err, redactor))?;
+    let expanded = expand_suite(&loaded.suite, profile).map_err(|err| scrubbed(err, redactor))?;
     let shuffle_seed = args.seed.or_else(|| args.shuffle.then(time_seed));
     if let Some(seed) = shuffle_seed {
         eprintln!("smokey: shuffle seed {seed} (reproduce with --seed {seed})");
@@ -219,7 +215,8 @@ async fn execute(
         scenarios: args.scenarios.clone(),
         tags: args.tags.clone(),
         shuffle_seed,
-        suite_sha256: Some(sha256_hex(bytes)),
+        suite_sha256: Some(loaded.suite_sha256.clone()),
+        included_files: loaded.included_files.clone(),
         smokey_version: env!("CARGO_PKG_VERSION").to_string(),
     };
     let report = run_suite_with(&expanded, &Router::default(), redactor, &options)

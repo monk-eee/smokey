@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::builtins::BUILTIN_WIDGET_PREFIX;
 use super::check::References;
 use super::expand::{Lookup, flatten, interpolate_value};
 use super::schema::{Scenario, ScenarioKind, StepSpec, Suite};
@@ -107,7 +108,8 @@ impl LintReport {
         );
     }
 
-    fn inspect(&mut self, step: &StepSpec, location: &str, multi_profile: bool) {
+    /// `builtin` marks a curated `smokey-*` probe, whose status-only contract is deliberate.
+    fn inspect(&mut self, step: &StepSpec, location: &str, multi_profile: bool, builtin: bool) {
         let mut url = None;
         if let Some(http) = &step.http {
             url = http.url.as_deref();
@@ -120,6 +122,7 @@ impl LintReport {
                 self.credential(&format!("{location}.http.auth"));
             }
             if http.method != HttpMethod::Head
+                && !builtin
                 && let Some(e) = &step.expect
                 && e.status
                     .as_ref()
@@ -231,7 +234,11 @@ impl Usage {
             self.incomplete = true;
             return None;
         };
-        report.inspect(&step, location, suite.profiles.len() >= 2);
+        let builtin = spec
+            .use_widget
+            .as_deref()
+            .is_some_and(|name| name.starts_with(BUILTIN_WIDGET_PREFIX));
+        report.inspect(&step, location, suite.profiles.len() >= 2, builtin);
         // Inherited headers are consumers too, unless this call overrides the header.
         if let Some(http) = &mut step.http {
             for (name, value) in &suite.defaults.headers {

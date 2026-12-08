@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::builtins::{BUILTIN_WIDGET_PREFIX, builtin_widgets};
 pub use super::expect::{
     Expect, Extractor, HeaderExpect, HeaderRule, JsonRpcOutcome, StatusExpect,
 };
@@ -68,13 +69,20 @@ pub(crate) fn is_ident(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// Parses a full suite document and validates it.
+/// Parses a full single-file suite document and validates it.
+///
+/// Suites with `include:` must be loaded with [`load_suite_from_path`](super::include::load_suite_from_path)
+/// so their fragments can be resolved relative to the suite file.
 pub fn parse_suite(yaml: &str) -> Result<Suite, SmokeyError> {
-    parse_suite_header(yaml)?;
-    let suite: Suite =
-        serde_yaml_ng::from_str(yaml).map_err(|err| SmokeyError::Parse(err.to_string()))?;
+    let suite = parse_unresolved(yaml)?;
     suite.validate()?;
     Ok(suite)
+}
+
+/// Parses a root suite document without resolving `include:` or validating it.
+pub(crate) fn parse_unresolved(yaml: &str) -> Result<Suite, SmokeyError> {
+    parse_suite_header(yaml)?;
+    serde_yaml_ng::from_str(yaml).map_err(|err| SmokeyError::Parse(err.to_string()))
 }
 
 /// A `smokey.dev/v1` suite document.
@@ -86,6 +94,9 @@ pub struct Suite {
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
+    /// Relative `kind: SuiteFragment` paths; empty once resolved (ADR-0007).
+    #[serde(default)]
+    pub include: Vec<String>,
     #[serde(default)]
     pub defaults: Defaults,
     #[serde(default)]
@@ -397,8 +408,12 @@ impl StepSpec {
             return Err("must declare exactly one of `use`, `http`, `mcp`, or `exec`".into());
         }
         if let Some(name) = &self.use_widget {
-            if !widgets.contains_key(name) {
-                return Err(format!("unknown widget '{name}'"));
+            if !widgets.contains_key(name) && !builtin_widgets().contains_key(name) {
+                return Err(if name.starts_with(BUILTIN_WIDGET_PREFIX) {
+                    format!("unknown built-in widget '{name}'")
+                } else {
+                    format!("unknown widget '{name}'")
+                });
             }
         } else if !self.with.is_empty() {
             return Err("`with` is only valid alongside `use`".into());
@@ -619,7 +634,20 @@ impl Suite {
         self.validate_inner().map_err(SmokeyError::Validation)
     }
 
+    /// Looks up a service-local widget, then the built-in library.
+    pub fn widget(&self, name: &str) -> Option<&Widget> {
+        self.widgets
+            .get(name)
+            .or_else(|| builtin_widgets().get(name))
+    }
+
     fn validate_inner(&self) -> Result<(), String> {
+        if !self.include.is_empty() {
+            return Err(
+                "`include:` is unresolved; load the suite from its file path so fragments resolve"
+                    .into(),
+            );
+        }
         if let Some(retries) = &self.defaults.retries {
             retries
                 .validate()
@@ -655,6 +683,11 @@ impl Suite {
         for (name, widget) in &self.widgets {
             let ctx = |err: String| format!("widget '{name}': {err}");
             check_idents("widget name", [name]).map_err(ctx)?;
+            if name.starts_with(BUILTIN_WIDGET_PREFIX) {
+                return Err(ctx(format!(
+                    "the `{BUILTIN_WIDGET_PREFIX}` prefix is reserved for built-in widgets"
+                )));
+            }
             check_idents("param", widget.params.keys()).map_err(ctx)?;
             if widget.body.id.is_some() {
                 return Err(ctx("widgets cannot declare a step `id`".into()));
