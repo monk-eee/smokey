@@ -3,13 +3,22 @@ kind: Suite
 name: mcp-and-fstop
 profiles:
   local:
-    vars:
-      base_url: http://127.0.0.1:8080
+    endpoints:
+      mcp: http://127.0.0.1:8080
+      ks: http://127.0.0.1:8081
+      taxonomy: http://127.0.0.1:8082
+  remote:
+    endpoints:
+      mcp: https://mcp.example.invalid
+      ks: https://ks.example.invalid
+      taxonomy: https://taxonomy.example.invalid
   fstop:
     fstop:
       pack: ./fstop/pack.yaml
-      component: mcp
-      endpoint_var: base_url
+      endpoints:
+        mcp: mcp
+        ks: ks
+        taxonomy: taxonomy
       teardown: true
 scenarios:
   - id: list-tools
@@ -17,7 +26,8 @@ scenarios:
       - id: tools
         protocol: mcp
         transport: streamable-http
-        endpoint: "{{ vars.base_url }}/mcp"
+        endpoint: mcp
+        path: /mcp
         method: tools/list
         expect:
           jsonrpc: result
