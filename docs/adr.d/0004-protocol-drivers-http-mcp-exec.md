@@ -1,6 +1,6 @@
 # ADR-0004: Protocol drivers for HTTP, MCP (Streamable HTTP and stdio), and CLI exec
 
-- **Status:** Proposed
+- **Status:** Accepted
 
 ## Context
 

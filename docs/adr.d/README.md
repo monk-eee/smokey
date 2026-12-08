@@ -10,11 +10,11 @@ A record is **Proposed** until the change that implements it merges, then **Acce
 | --- | --- |
 | [ADR-0001: Record architecture decisions with verification criteria](0001-record-architecture-decisions.md) | Accepted |
 | [ADR-0002: Build a single modular Rust crate with strict internal boundaries](0002-single-crate-modular-architecture.md) | Accepted |
-| [ADR-0003: Declarative YAML suites, DRY widgets, matrices, and chained scenarios](0003-yaml-suites-widgets-matrices-and-chains.md) | Proposed |
-| [ADR-0004: Protocol drivers for HTTP, MCP (Streamable HTTP and stdio), and CLI exec](0004-protocol-drivers-http-mcp-exec.md) | Proposed |
-| [ADR-0005: Decoupled environment lifecycle hooks](0005-decoupled-environment-lifecycle-hooks.md) | Proposed |
-| [ADR-0006: CI-native Azure Pipelines and GitHub reporting with fail-closed secret redaction](0006-ci-native-reporting-and-redaction.md) | Proposed |
-| [ADR-0007: Suite composition, service-repo layout, and widget tiers](0007-suite-composition-repo-layout-and-widget-tiers.md) | Proposed |
+| [ADR-0003: Declarative YAML suites, DRY widgets, matrices, and chained scenarios](0003-yaml-suites-widgets-matrices-and-chains.md) | Accepted |
+| [ADR-0004: Protocol drivers for HTTP, MCP (Streamable HTTP and stdio), and CLI exec](0004-protocol-drivers-http-mcp-exec.md) | Accepted |
+| [ADR-0005: Decoupled environment lifecycle hooks](0005-decoupled-environment-lifecycle-hooks.md) | Accepted |
+| [ADR-0006: CI-native Azure Pipelines and GitHub reporting with fail-closed secret redaction](0006-ci-native-reporting-and-redaction.md) | Accepted |
+| [ADR-0007: Suite composition, service-repo layout, and widget tiers](0007-suite-composition-repo-layout-and-widget-tiers.md) | Accepted |
 
 ## Multi-PR delivery: Tracks & Dependencies
 

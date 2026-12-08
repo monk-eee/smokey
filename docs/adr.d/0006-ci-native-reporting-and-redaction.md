@@ -1,6 +1,6 @@
 # ADR-0006: CI-native Azure Pipelines and GitHub reporting with fail-closed secret redaction
 
-- **Status:** Proposed
+- **Status:** Accepted
 
 ## Context
 
