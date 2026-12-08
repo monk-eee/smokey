@@ -1,0 +1,308 @@
+//! End-to-end tests driving the compiled `smokey` binary against a loopback HTTP service.
+
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use serde_json::Value;
+use smokey::core::sha256_hex;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::process::Command;
+
+const SECRET: &str = "e2e-secret-value-41d2";
+
+/// Serves `/health/ready` (200) and `/secure` (401 echoing the Authorization header).
+async fn service() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(&mut socket);
+                let (mut line, mut auth) = (String::new(), String::new());
+                reader.read_line(&mut line).await.unwrap();
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).await.unwrap() == 0 || header == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = header.strip_prefix("authorization:") {
+                        auth = value.trim().to_string();
+                    }
+                }
+                let (status, body) = if line.starts_with("GET /health/ready ") {
+                    ("200 OK", r#"{"status":"ready"}"#.to_string())
+                } else {
+                    ("401 Unauthorized", format!(r#"{{"echo":"{auth}"}}"#))
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+fn suite(base: &str) -> String {
+    format!(
+        r#"apiVersion: smokey.dev/v1
+kind: Suite
+name: cli-e2e
+profiles:
+  local:
+    endpoints: {{ api: "{base}" }}
+    secrets: {{ token: "env:SMOKEY_E2E_TOKEN" }}
+scenarios:
+  - id: ready
+    tags: [smoke]
+    http: {{ endpoint: api, path: /health/ready }}
+    expect: {{ status: 200, json_equals: {{ "$.status": ready }} }}
+  - id: secure
+    tags: [auth]
+    http:
+      endpoint: api
+      path: /secure
+      headers: {{ Authorization: "Bearer {{{{ secrets.token }}}}" }}
+    expect: {{ status: 200 }}
+"#
+    )
+}
+
+fn write(dir: &Path, name: &str, contents: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, contents).unwrap();
+    path
+}
+
+async fn smokey(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_smokey"))
+        .args(args)
+        .env("SMOKEY_E2E_TOKEN", SECRET)
+        .env_remove("TF_BUILD")
+        .env_remove("GITHUB_ACTIONS")
+        .output()
+        .await
+        .unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[tokio::test]
+async fn check_accepts_valid_suites_and_rejects_drift() {
+    let dir = tempfile::tempdir().unwrap();
+    let valid = write(dir.path(), "valid.yaml", &suite("http://127.0.0.1:9"));
+    let valid = valid.to_str().unwrap();
+    let ok = smokey(&["check", valid, "--profile", "local"]).await;
+    assert!(ok.status.success(), "{}", text(&ok.stderr));
+    assert!(text(&ok.stdout).contains("suite 'cli-e2e' is valid"));
+
+    let missing = smokey(&["check", valid, "--profile", "nope"]).await;
+    assert!(!missing.status.success());
+
+    let drifted = suite("http://127.0.0.1:9").replace(
+        "scenarios:",
+        "  staging:\n    secrets: { token: \"env:SMOKEY_E2E_TOKEN\" }\nscenarios:",
+    );
+    let drifted = write(dir.path(), "drift.yaml", &drifted);
+    let out = smokey(&["check", drifted.to_str().unwrap()]).await;
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("profile 'staging' is missing endpoint(s) [\"api\"]"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
+async fn list_json_is_offline_and_never_resolves_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    // Unroutable endpoint and an unset secret: listing must need neither.
+    let path = write(dir.path(), "suite.yaml", &suite("http://127.0.0.1:9"));
+    let path = path.to_str().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_smokey"))
+        .args(["list", "--suite", path, "--profile", "local", "--json"])
+        .env_remove("SMOKEY_E2E_TOKEN")
+        .output()
+        .await
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let listing: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(listing["schema"], "smokey.list.v1");
+    assert_eq!(listing["required_endpoints"], serde_json::json!(["api"]));
+    let ids: Vec<&str> = listing["scenarios"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["ready", "secure"]);
+
+    let human = smokey(&["list", path]).await;
+    assert!(human.status.success());
+    assert!(text(&human.stdout).contains("ready"));
+}
+
+#[tokio::test]
+async fn run_writes_junit_and_proof_and_exits_zero_on_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = suite(&service().await);
+    let path = write(dir.path(), "suite.yaml", &source);
+    let (junit, proof) = (dir.path().join("junit.xml"), dir.path().join("proof.json"));
+    let out = smokey(&[
+        "run",
+        path.to_str().unwrap(),
+        "--profile",
+        "local",
+        "--tag",
+        "smoke",
+        "--junit",
+        junit.to_str().unwrap(),
+        "--proof",
+        proof.to_str().unwrap(),
+    ])
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("1 scenarios: 1 passed, 0 failed"));
+
+    let xml = std::fs::read_to_string(&junit).unwrap();
+    assert!(
+        xml.contains(r#"<testsuites name="cli-e2e" tests="1" failures="0""#),
+        "{xml}"
+    );
+    let receipt: Value = serde_json::from_slice(&std::fs::read(&proof).unwrap()).unwrap();
+    assert_eq!(receipt["schema"], "smokey.proof.v1");
+    assert_eq!(receipt["verdict"], "passed");
+    assert_eq!(receipt["smokey_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(receipt["suite_sha256"], sha256_hex(source.as_bytes()));
+}
+
+#[tokio::test]
+async fn run_fails_on_assertions_and_empty_selection_without_leaking_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "suite.yaml", &suite(&service().await));
+    let path = path.to_str().unwrap();
+    let proof = dir.path().join("proof.json");
+    let out = smokey(&[
+        "run",
+        path,
+        "--format",
+        "json",
+        "--ci",
+        "github",
+        "--json",
+        proof.to_str().unwrap(),
+    ])
+    .await;
+    assert_eq!(out.status.code(), Some(1));
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    let receipt: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(receipt["verdict"], "failed");
+    assert_eq!(
+        std::fs::read_to_string(&proof).unwrap().trim(),
+        stdout.trim()
+    );
+    assert!(stderr.contains("::error file="), "{stderr}");
+    assert!(
+        stderr.contains("status: expected 200, observed 401"),
+        "{stderr}"
+    );
+    let snippet = &receipt["scenarios"][1]["steps"][0]["failure_context"]["body_snippet"];
+    assert_eq!(snippet, r#"{"echo":"Bearer ***"}"#);
+    for (channel, output) in [("stdout", &stdout), ("stderr", &stderr)] {
+        assert!(!output.contains(SECRET), "{channel} leaked the secret");
+    }
+
+    let summary = smokey(&["run", path, "--format", "summary", "--ci", "ado"]).await;
+    assert_eq!(text(&summary.stdout).trim(), r#"{"passed":["ready"]}"#);
+    assert!(text(&summary.stderr).contains("##vso[task.logissue type=error;"));
+
+    for selector in [["--tag", "nope"], ["--scenario", "nope"]] {
+        let out = smokey(&["run", path, selector[0], selector[1]]).await;
+        assert_eq!(out.status.code(), Some(2), "{selector:?}");
+        assert!(text(&out.stderr).contains("no scenarios match"));
+        assert!(
+            out.stdout.is_empty(),
+            "nothing is reported for an empty selection"
+        );
+    }
+}
+
+#[tokio::test]
+async fn lifecycle_hook_injects_endpoints_and_always_tears_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write(
+        dir.path(),
+        "fake.rs",
+        r#"use std::io::Write;
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut log = std::fs::OpenOptions::new().create(true).append(true).open("calls").unwrap();
+    writeln!(log, "{}", args.join(" ")).unwrap();
+    if args[0] == "dev" {
+        print!("{}", std::fs::read_to_string("envelope.json").unwrap());
+    }
+}
+"#,
+    );
+    let binary = dir
+        .path()
+        .join(format!("fake-lifecycle{}", std::env::consts::EXE_SUFFIX));
+    let compiled = Command::new("rustc")
+        .arg(&source)
+        .arg("-o")
+        .arg(&binary)
+        .status()
+        .await
+        .unwrap();
+    assert!(compiled.success());
+    let base = service().await;
+    write(
+        dir.path(),
+        "envelope.json",
+        &format!(
+            r#"{{"outcome":"succeeded","project":"e2e-stack","data":{{"endpoints":{{"api":"{base}"}},"seeded":true}}}}"#
+        ),
+    );
+    let hook = format!(
+        "  local:\n    fstop: {{ pack: '{}', binary: '{}' }}\n",
+        dir.path().display(),
+        binary.display()
+    );
+    let lifecycle_suite =
+        suite("unused").replace("  local:\n    endpoints: { api: \"unused\" }\n", &hook);
+    let path = write(dir.path(), "suite.yaml", &lifecycle_suite);
+    let out = smokey(&["run", path.to_str().unwrap(), "--teardown", "--clean"]).await;
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}{}", text(&out.stderr));
+    assert!(
+        stdout.contains("PASS ready"),
+        "discovered endpoint used: {stdout}"
+    );
+    assert!(stdout.contains("FAIL secure"));
+    assert!(text(&out.stderr).contains("environment 'e2e-stack' is up (seeded: true)"));
+    let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+    let calls: Vec<&str> = calls.lines().collect();
+    assert_eq!(
+        calls,
+        ["dev --up-only --pack . --json", "down --pack . --clean"]
+    );
+
+    let refused = smokey(&["run", path.to_str().unwrap(), "--clean"]).await;
+    assert_eq!(refused.status.code(), Some(2), "--clean without teardown");
+}
+
+#[tokio::test]
+async fn doctor_reports_readiness() {
+    let out = smokey(&["doctor"]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains(env!("CARGO_PKG_VERSION")));
+    assert!(stdout.contains("http client (TLS roots): ok"));
+    assert!(!stdout.contains(SECRET));
+}

@@ -1,7 +1,12 @@
-use std::path::PathBuf;
+mod cli;
 
-use anyhow::Result;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
+use smokey::core::{SUITE_API_VERSION, Suite, list_suite, parse_suite, validate_all_profiles};
+use smokey::error::SmokeyError;
 
 /// Smokey: DRY YAML smoke and scenario testing framework.
 #[derive(Debug, Parser)]
@@ -13,52 +18,155 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Validate a YAML suite offline without executing any calls.
+    /// Validate a YAML suite and every profile offline without executing any calls.
     Check {
         /// Path to the YAML suite file.
         suite: PathBuf,
-        /// Optional profile name to validate against.
+        /// Also require this profile to exist.
         #[arg(long)]
         profile: Option<String>,
     },
-    /// Execute a YAML smoke/scenario suite.
-    Run {
+    /// Describe every expanded scenario offline (no network, lifecycle, or secret access).
+    List {
         /// Path to the YAML suite file.
-        suite: PathBuf,
-        /// Named environment profile (e.g. local, fstop, ppe, prod).
-        #[arg(long, default_value = "local")]
-        profile: String,
+        #[arg(conflicts_with = "suite_path")]
+        suite: Option<PathBuf>,
+        /// Path to the YAML suite file (alternative to the positional argument).
+        #[arg(long = "suite", value_name = "PATH")]
+        suite_path: Option<PathBuf>,
+        /// Profile whose setup/teardown steps contribute to the requirements.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Print the smokey.list.v1 JSON document.
+        #[arg(long)]
+        json: bool,
     },
-    /// Check local prerequisites (optional FSTOP CLI, environment readiness).
+    /// Execute a YAML smoke/scenario suite.
+    Run(Box<cli::RunArgs>),
+    /// Check local runtime readiness.
     Doctor,
 }
 
+/// Exit code for usage, validation, and environment errors (failing scenarios exit 1).
+const ERROR_EXIT: u8 = 2;
+
 #[tokio::main]
-async fn main() -> Result<()> {
-    let cli = Cli::parse();
-    match cli.command {
-        Commands::Check { suite, profile } => {
-            println!(
-                "smokey check ({}): suite={} profile={}",
-                smokey::core::SUITE_API_VERSION,
-                suite.display(),
-                profile.as_deref().unwrap_or("<default>")
-            );
-        }
-        Commands::Run { suite, profile } => {
-            println!(
-                "smokey run ({}): suite={} profile={} (full CLI wiring scheduled in Track E)",
-                smokey::core::SUITE_API_VERSION,
-                suite.display(),
-                profile
-            );
-        }
-        Commands::Doctor => {
-            println!(
-                "smokey doctor: apiVersion={}",
-                smokey::core::SUITE_API_VERSION
-            );
-        }
+async fn main() -> ExitCode {
+    let outcome = match Cli::parse().command {
+        Commands::Check { suite, profile } => check(&suite, profile.as_deref()),
+        Commands::List {
+            suite,
+            suite_path,
+            profile,
+            json,
+        } => match suite.or(suite_path) {
+            Some(path) => list(&path, profile.as_deref(), json),
+            None => Err(anyhow::anyhow!(
+                "a suite path is required (<SUITE> or --suite)"
+            )),
+        },
+        Commands::Run(args) => cli::run(&args).await,
+        Commands::Doctor => doctor(),
+    };
+    outcome.unwrap_or_else(|err| {
+        eprintln!("smokey: error: {err:#}");
+        ExitCode::from(ERROR_EXIT)
+    })
+}
+
+fn load(path: &Path) -> Result<Suite> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("cannot read suite {}", path.display()))?;
+    Ok(parse_suite(&text)?)
+}
+
+fn check(path: &Path, profile: Option<&str>) -> Result<ExitCode> {
+    let suite = load(path)?;
+    validate_all_profiles(&suite)?;
+    if let Some(name) = profile
+        && !suite.profiles.contains_key(name)
+    {
+        bail!(SmokeyError::MissingProfile(name.to_string()));
     }
-    Ok(())
+    let listing = list_suite(&suite, profile)?;
+    println!(
+        "smokey check: suite '{}' is valid ({} profile(s), {} scenario case(s))",
+        suite.name,
+        suite.profiles.len(),
+        listing.scenarios.len()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn list(path: &Path, profile: Option<&str>, json: bool) -> Result<ExitCode> {
+    let listing = list_suite(&load(path)?, profile)?;
+    if json {
+        println!("{}", serde_json::to_string(&listing)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!(
+        "suite '{}' ({} scenario case(s))",
+        listing.suite,
+        listing.scenarios.len()
+    );
+    println!("required endpoints: {:?}", listing.required_endpoints);
+    println!("required fixtures: {:?}", listing.required_fixtures);
+    for scenario in &listing.scenarios {
+        let steps: Vec<String> = scenario
+            .steps
+            .iter()
+            .map(|step| format!("{}:{}", step.id, step.protocol))
+            .collect();
+        println!(
+            "  {} [{:?}] tags={:?} steps={steps:?}",
+            scenario.id, scenario.kind, scenario.tags
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Finds `program` on `PATH` without running it.
+fn which(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|dir| {
+        [
+            program.to_string(),
+            format!("{program}{}", std::env::consts::EXE_SUFFIX),
+        ]
+        .into_iter()
+        .map(|name| dir.join(name))
+        .find(|candidate| candidate.is_file())
+    })
+}
+
+/// Reports readiness from presence checks only; no environment value is ever printed.
+fn doctor() -> Result<ExitCode> {
+    println!(
+        "smokey {} (apiVersion {SUITE_API_VERSION}) on {}/{}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    let ci = match cli::Ci::Auto.detect() {
+        cli::Ci::Ado => "Azure Pipelines (annotations: ##vso)",
+        cli::Ci::Github => "GitHub Actions (annotations: ::error::)",
+        cli::Ci::Auto | cli::Ci::None => "none detected",
+    };
+    println!("ci: {ci}");
+    let http = reqwest::Client::builder().build();
+    println!(
+        "http client (TLS roots): {}",
+        if http.is_ok() { "ok" } else { "FAILED" }
+    );
+    match which("fstop") {
+        Some(path) => println!("lifecycle CLI: found at {}", path.display()),
+        None => println!(
+            "lifecycle CLI: not found on PATH (optional; needed only for lifecycle profiles)"
+        ),
+    }
+    Ok(if http.is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }

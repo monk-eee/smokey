@@ -102,7 +102,6 @@ scenarios:
           json_equals: { "$.state": processed }
       - id: verify-via-mcp
         mcp:
-          transport: streamable-http
           endpoint: mcp
           path: /mcp
           method: tools/call

@@ -319,7 +319,6 @@ scenarios:
         expect: { status: 200 }
       - id: mcp-search
         mcp:
-          transport: streamable-http
           endpoint: mcp
           path: /mcp
           method: tools/call
