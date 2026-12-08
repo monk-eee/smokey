@@ -316,6 +316,50 @@ scenarios:
     assert_eq!(report.scenarios[0].steps[0].attempts, 3);
 }
 
+/// The first call leaves 20.5 ms of a 250 ms poll budget, so the 20 ms sleep lands on the
+/// deadline; a second attempt would start with a 0 ms budget.
+struct SlowFirstPoll(Mutex<Vec<u64>>);
+
+#[async_trait]
+impl StepDriver for SlowFirstPoll {
+    async fn execute(&self, request: &StepRequest) -> Result<StepResponse, SmokeyError> {
+        let StepRequest::Http(http) = request else {
+            panic!("expected http")
+        };
+        let first = {
+            let mut budgets = self.0.lock().expect("lock");
+            budgets.push(http.timeout_ms);
+            budgets.len() == 1
+        };
+        if first {
+            tokio::time::advance(std::time::Duration::from_micros(229_500)).await;
+        }
+        Ok(http_json(200, json!({ "state": "pending" })))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn poll_never_starts_an_attempt_with_a_zero_budget() {
+    let yaml = r#"
+apiVersion: smokey.dev/v1
+kind: Suite
+name: poll
+profiles: { local: {} }
+scenarios:
+  - id: job
+    http: { url: "http://x/jobs/1" }
+    poll: { interval_ms: 20, timeout_ms: 250 }
+    expect: { json_equals: { "$.state": done } }
+"#;
+    let driver = SlowFirstPoll(Mutex::new(Vec::new()));
+    let report = run_suite(&expanded(yaml), &driver, &Redactor::default()).await;
+    let step = &report.scenarios[0].steps[0];
+    assert_eq!(*driver.0.lock().expect("lock"), [250]);
+    assert_eq!(step.attempts, 1);
+    let checks: Vec<&str> = step.failures.iter().map(|f| f.check.as_str()).collect();
+    assert_eq!(checks, ["json_equals:$.state", "poll"]);
+}
+
 #[tokio::test]
 async fn template_errors_fail_without_retry() {
     let yaml = r#"

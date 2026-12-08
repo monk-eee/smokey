@@ -202,6 +202,13 @@ async fn defect_2_never_completing_job_times_out_with_attempt_history() {
     assert_eq!(failed_checks(step).last(), Some(&"poll"));
     assert_eq!(step.trace.len(), step.attempts as usize);
     assert!(step.trace.iter().all(|t| !t.passed));
+    assert!(
+        step.trace
+            .iter()
+            .flat_map(|t| &t.failures)
+            .all(|f| f.check != "timeout"),
+        "the poll budget must end with a poll failure, never a zero-budget timeout"
+    );
     let pending = step.trace[0]
         .failures
         .iter()

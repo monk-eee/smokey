@@ -358,6 +358,8 @@ Here `api` and `mcp` resolve to discovered components of the same name, and `sea
 - When both are given, a scenario must satisfy both.
 - Zero matches is a validation error with a non-zero exit, for every output format.
 
+**Suite linting.** `smokey lint <suite> [--json] [--deny-warnings] [--ci auto|none|ado|github]` parses the suite offline (zero network, lifecycle, or secret access) and reports findings such as status-only checks (`SMK001`) and hardcoded credentials (`SMK002`) by code and declaration location, never by value. `--json` prints a `smokey.lint.v1` document; CI annotations go to stderr in that mode so stdout stays valid JSON. Lint exits `0` by default, `1` with `--deny-warnings` when any warning-severity finding exists, and `2` on read or parse errors.
+
 ## 7. CI-native reporting & pipeline templates ([ADR-0006](../adr.d/0006-ci-native-reporting-and-redaction.md))
 
 - Output formats (composable — e.g. console + JUnit file + Azure Pipelines log commands + proof receipt in one run):

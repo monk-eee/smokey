@@ -13,7 +13,7 @@ what's new, what's fixed, and upgrade notes. Keep this Unreleased template. -->
 
 ## [v0.1.0]
 
-- First release of the `smokey` CLI: `check` validates a YAML suite and flags profile drift, `list --json` describes every scenario offline, `run` executes HTTP, MCP, and CLI steps, and `doctor` checks local readiness.
+- First release of the `smokey` CLI: `check` validates a YAML suite and flags profile drift, `list --json` describes every scenario offline, `lint <suite> [--json] [--deny-warnings]` flags weak assertions and hardcoded credentials offline, `run` executes HTTP, MCP, and CLI steps, and `doctor` checks local readiness.
 - `smokey run` selects scenarios with `--tag` / `--scenario`, reproduces order with `--shuffle --seed`, writes JUnit XML (`--junit`) and `smokey.proof.v1` receipts (`--proof`), and annotates Azure Pipelines or GitHub Actions failures (`--ci`).
 - An optional environment lifecycle hook can bring a local stack up, inject its discovered endpoints, and always tear it down (`--teardown`, `--clean`), even when the suite fails.
 - Secrets are redacted from every output channel, and a fault-detection test suite proves six classes of real-world defects are caught.

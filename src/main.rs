@@ -5,7 +5,10 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
-use smokey::core::{SUITE_API_VERSION, Suite, list_suite, parse_suite, validate_all_profiles};
+use smokey::core::{
+    CiMode, LintSeverity, SUITE_API_VERSION, Suite, lint_suite, list_suite, parse_suite,
+    render_lint_ci, render_lint_console, render_lint_json, validate_all_profiles,
+};
 use smokey::error::SmokeyError;
 
 /// Smokey: DRY YAML smoke and scenario testing framework.
@@ -43,6 +46,20 @@ enum Commands {
     },
     /// Execute a YAML smoke/scenario suite.
     Run(Box<cli::RunArgs>),
+    /// Lint a YAML suite offline for weak assertions, hardcoded credentials, and drift.
+    Lint {
+        /// Path to the YAML suite file.
+        suite: PathBuf,
+        /// Print the smokey.lint.v1 JSON document.
+        #[arg(long)]
+        json: bool,
+        /// CI annotation dialect.
+        #[arg(long, value_enum, default_value_t = cli::Ci::Auto)]
+        ci: cli::Ci,
+        /// Exit 1 when any warning-severity finding exists.
+        #[arg(long)]
+        deny_warnings: bool,
+    },
     /// Check local runtime readiness.
     Doctor,
 }
@@ -66,6 +83,12 @@ async fn main() -> ExitCode {
             )),
         },
         Commands::Run(args) => cli::run(&args).await,
+        Commands::Lint {
+            suite,
+            json,
+            ci,
+            deny_warnings,
+        } => lint(&suite, json, ci, deny_warnings),
         Commands::Doctor => doctor(),
     };
     outcome.unwrap_or_else(|err| {
@@ -123,6 +146,40 @@ fn list(path: &Path, profile: Option<&str>, json: bool) -> Result<ExitCode> {
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Lints offline: no network, lifecycle, or secret access. Warnings fail only when denied.
+fn lint(path: &Path, json: bool, ci: cli::Ci, deny_warnings: bool) -> Result<ExitCode> {
+    let report = lint_suite(&load(path)?);
+    if json {
+        println!("{}", render_lint_json(&report)?);
+    } else {
+        println!("{}", render_lint_console(&report).trim_end());
+    }
+    let mode = match ci.detect() {
+        cli::Ci::Ado => Some(CiMode::Ado),
+        cli::Ci::Github => Some(CiMode::Github),
+        cli::Ci::Auto | cli::Ci::None => None,
+    };
+    if let Some(mode) = mode {
+        let annotations = render_lint_ci(&report, &path.display().to_string(), mode);
+        // JSON stdout must stay parseable, so annotations move to stderr there.
+        if json {
+            eprint!("{annotations}");
+        } else {
+            print!("{annotations}");
+        }
+    }
+    let denied = deny_warnings
+        && report
+            .findings
+            .iter()
+            .any(|finding| finding.severity == LintSeverity::Warning);
+    Ok(if denied {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 /// Finds `program` on `PATH` without running it.

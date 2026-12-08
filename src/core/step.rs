@@ -61,11 +61,19 @@ pub(super) async fn run_step(
     let mut report = StepReport::new(step.id.clone(), Outcome::Failed);
     let mut values = None;
     loop {
-        report.attempts += 1;
         let budget = deadline.map_or(step.timeout_ms, |deadline| {
             step.timeout_ms
                 .min(millis(deadline.saturating_duration_since(Instant::now())))
         });
+        // Sleeping can overshoot the poll deadline; never start an attempt with no budget.
+        if let Some(poll) = step.poll
+            && budget == 0
+            && report.attempts > 0
+        {
+            poll_exhausted(&mut report, poll.timeout_ms, redactor);
+            break;
+        }
+        report.attempts += 1;
         let outcome = attempt(step, scope, driver, budget).await;
         record(&mut report, &outcome, started, redactor);
         if outcome.failures.is_empty() {
@@ -80,12 +88,7 @@ pub(super) async fn run_step(
             (Some(poll), Some(deadline)) => {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining <= Duration::from_millis(poll.interval_ms) {
-                    let failure = AssertionFailure::new(
-                        "poll",
-                        format!("all expectations to pass within {} ms", poll.timeout_ms),
-                        format!("still failing after {} attempts", report.attempts),
-                    );
-                    report.failures.push(sanitize(&failure, redactor));
+                    poll_exhausted(&mut report, poll.timeout_ms, redactor);
                     break;
                 }
                 poll.interval_ms
@@ -105,6 +108,15 @@ pub(super) async fn run_step(
     }
     report.duration_ms = millis(started.elapsed());
     (report, values)
+}
+
+fn poll_exhausted(report: &mut StepReport, timeout_ms: u64, redactor: &Redactor) {
+    let failure = AssertionFailure::new(
+        "poll",
+        format!("all expectations to pass within {timeout_ms} ms"),
+        format!("still failing after {} attempts", report.attempts),
+    );
+    report.failures.push(sanitize(&failure, redactor));
 }
 
 async fn attempt(
