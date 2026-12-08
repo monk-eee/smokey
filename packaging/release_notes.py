@@ -11,10 +11,12 @@ from pathlib import Path
 from install import version_number
 
 
-def notes(changelog, version):
+def notes(changelog, version, preview=False):
     version = version_number(version)
     header = rf"^## \[v{re.escape(version)}\](?:[ \t]+-[ \t]+[^\n]+)?[ \t]*$"
     sections = list(re.finditer(header, changelog, re.MULTILINE))
+    if not sections and preview:
+        return f"Preview of v{version}; no curated release notes yet."
     if len(sections) != 1:
         raise ValueError(f"expected one changelog heading for v{version}")
     body = re.split(r"^## ", changelog[sections[0].end():], maxsplit=1, flags=re.MULTILINE)[0]
@@ -26,7 +28,15 @@ def notes(changelog, version):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("version")
+    versions = parser.add_mutually_exclusive_group(required=True)
+    versions.add_argument("version", nargs="?")
+    versions.add_argument("--version", dest="release_version")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--preview", action="store_true")
     parser.add_argument("--changelog", type=Path, default=Path(__file__).resolve().parents[1] / "CHANGELOG.md")
     args = parser.parse_args()
-    print(notes(args.changelog.read_text(encoding="utf-8"), args.version))
+    body = notes(args.changelog.read_text(encoding="utf-8"), args.release_version or args.version, args.preview)
+    if args.output:
+        args.output.write_text(body + "\n", encoding="utf-8")
+    else:
+        print(body)
