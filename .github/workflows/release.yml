@@ -13,11 +13,40 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      image: ${{ steps.release.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: release
+        shell: bash
+        run: |
+          tag=()
+          notes=(--preview)
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            tag=(--tag "$GITHUB_REF_NAME")
+            notes=()
+          fi
+          version=$(python3 packaging/release.py version "${tag[@]}")
+          image=$(python3 packaging/release.py ghcr-image --repository "$GITHUB_REPOSITORY")
+          python3 packaging/release_notes.py --version "v$version" --output release-notes.md "${notes[@]}"
+          printf 'version=%s\nimage=%s\n' "$version" "$image" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
   verify:
+    needs: metadata
     uses: ./.github/workflows/rust.yml
 
   archives:
-    needs: verify
+    needs: [metadata, verify]
     strategy:
       fail-fast: false
       matrix:
@@ -37,23 +66,126 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       RUSTFLAGS: -D warnings
+      RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+      RELEASE_TARGET: ${{ matrix.target }}
+      RELEASE_BINARY: ${{ endsWith(matrix.target, '-linux-gnu') && 'release-bin/smokey' || format('target/{0}/release/smokey{1}', matrix.target, endsWith(matrix.target, '-windows-msvc') && '.exe' || '') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
       - if: runner.os == 'Linux'
         run: docker build --platform ${{ startsWith(matrix.target, 'aarch64') && 'linux/arm64' || 'linux/amd64' }} --target linux-binary --output type=local,dest=release-bin .
       - if: runner.os != 'Linux'
         run: rustup target add ${{ matrix.target }}
       - if: runner.os != 'Linux'
         run: cargo build --locked --release --target ${{ matrix.target }}
-      - name: Smoke-test the built binary
+      - name: Smoke-test and package the native binary
         shell: bash
         run: |
-          if [[ "${{ runner.os }}" == "Linux" ]]; then
-            ./release-bin/smokey --version
-          elif [[ "${{ runner.os }}" == "Windows" ]]; then
-            ./target/${{ matrix.target }}/release/smokey.exe --version
-          else
-            ./target/${{ matrix.target }}/release/smokey --version
-          fi
+          "./$RELEASE_BINARY" --version
+          python packaging/release.py archive --version "$RELEASE_VERSION" --target "$RELEASE_TARGET" --binary "$RELEASE_BINARY" --dist dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  bundle:
+    needs: [metadata, archives]
+    runs-on: ubuntu-24.04
+    env:
+      SBOM: dist/smokey-${{ needs.metadata.outputs.version }}-cargo.spdx.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: native-*
+          path: dist
+          merge-multiple: true
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56
+        with:
+          file: Cargo.lock
+          format: spdx-json
+          output-file: ${{ env.SBOM }}
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Verify the SBOM and checksum all seven assets
+        run: |
+          jq -e '.spdxVersion == "SPDX-2.3"' "$SBOM"
+          python3 packaging/release.py checksums --dist dist
+          test "$(wc -l < dist/SHA256SUMS)" -eq 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-bundle
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag' && github.event_name == 'push'
+    needs: [metadata, bundle]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ${{ needs.metadata.outputs.image }}
+      VERSION: ${{ needs.metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-bundle
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-notes
+          path: notes
+      - run: sha256sum --check SHA256SUMS
+        working-directory: dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: dist/*
+          create-storage-record: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          sbom: true
+          provenance: mode=max
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Publish archives, checksums and SBOM with curated and generated notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          flags=()
+          if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Smokey $VERSION" --notes-file notes/release-notes.md --generate-notes "${flags[@]}" dist/*
