@@ -139,11 +139,11 @@ async fn named_services_resolve_together_or_clean_up() {
     cfg.component = Some("mcp".into());
     cfg.endpoints = BTreeMap::from([
         ("mcp".into(), "mcp".into()),
-        ("ks".into(), "knowledge".into()),
-        ("taxonomy".into(), "tax.http".into()),
+        ("api".into(), "backend".into()),
+        ("search".into(), "index.http".into()),
     ]);
     let mut data = serde_json::json!({"project":"local-api","outcome":"succeeded","data":{
-        "endpoints":{"mcp":"http://127.0.0.1:1","knowledge.http":"http://localhost:2","tax.http":"http://[::1]:3"},
+        "endpoints":{"mcp":"http://127.0.0.1:1","backend.http":"http://localhost:2","index.http":"http://[::1]:3"},
         "seeded":[{"id":"fixture","outcome":"succeeded"}]
     }});
     fs::write(tmp.path().join("dev"), data.to_string()).unwrap();
@@ -153,8 +153,8 @@ async fn named_services_resolve_together_or_clean_up() {
     let vars = resolve_endpoint_vars(&cfg, &found);
     for (alias, component) in [
         ("mcp", "mcp"),
-        ("ks", "knowledge.http"),
-        ("taxonomy", "tax.http"),
+        ("api", "backend.http"),
+        ("search", "index.http"),
     ] {
         assert_eq!(names[alias], found.endpoints[component]);
         assert_eq!(vars[&format!("{alias}_url")], names[alias]);
@@ -168,7 +168,7 @@ async fn named_services_resolve_together_or_clean_up() {
     let SmokeyError::Fstop(message) = FstopCliAdapter.bring_up(&cfg).await.unwrap_err() else {
         panic!("expected FSTOP error")
     };
-    assert!(message.contains("knowledge") && message.contains("tax.http"));
+    assert!(message.contains("backend") && message.contains("index.http"));
     let calls = fs::read_to_string(tmp.path().join("calls")).unwrap();
     assert_eq!(calls.lines().collect::<Vec<_>>().len(), 4);
     assert_eq!(calls.lines().nth(1), Some("down|--pack|.|--clean"));
