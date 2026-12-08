@@ -8,6 +8,8 @@ Checks, all offline and deterministic:
 
 * every relative Markdown link (and Markdown anchor) in root, ``docs/``, and
   ``.github/`` Markdown files resolves, with exact letter case;
+* the same Markdown files contain no private product or environment names,
+  including in headings and fenced examples;
 * every ``docs/adr.d/NNNN-*.md`` record is linked from ``docs/adr.d/README.md``,
   has consecutive numbering starting at 0001 with no duplicates or gaps, and
   carries the same ``Status`` value as its index row.
@@ -22,6 +24,11 @@ import sys
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
+PRIVATE_NAME_RE = re.compile(
+    r"fstop|pubdev|\bppe\b|learn-mcp|knowledge\s+service|knowledge-smoke|"
+    r"\bks\b|taxonomy|quick\s+probe|suite-job/v1|init-job/v1",
+    re.IGNORECASE,
+)
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
 CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
 INLINE_LINK_RE = re.compile(r"\]\(\s*(<[^>\n]+>|[^)\s]+)(?:\s+\"[^\"]*\")?\s*\)")
@@ -62,6 +69,19 @@ def prose_lines(text: str) -> list[tuple[int, str]]:
         if not fence:
             lines.append((number, line))
     return lines
+
+
+def check_public_doc_hygiene(root: Path) -> list[str]:
+    errors: list[str] = []
+    for source in sorted(markdown_files(root), key=Path.as_posix):
+        label = source.relative_to(root).as_posix()
+        text = read_text(source)
+        previous, number = 0, 1
+        for match in PRIVATE_NAME_RE.finditer(text):
+            number += text.count("\n", previous, match.start())
+            previous = match.start()
+            errors.append(f"{label}:{number}: private name in public Markdown")
+    return errors
 
 
 def slugify(heading: str) -> str:
@@ -184,13 +204,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
     args = parser.parse_args(argv)
-    errors = check_links(args.root) + check_adrs(args.root)
+    errors = check_links(args.root) + check_adrs(args.root) + check_public_doc_hygiene(args.root)
     if errors:
         print("Docs audit failed:", file=sys.stderr)
         for err in errors:
             print(f"  - {err}", file=sys.stderr)
         return 1
-    print("Docs audit passed: all links, anchors, and ADR index entries are valid.")
+    print("Docs audit passed: links, anchors, ADR index, and public names checked.")
     return 0
 
 
