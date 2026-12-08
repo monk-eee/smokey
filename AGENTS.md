@@ -13,7 +13,7 @@ Start with the [specification](docs/specs/smokey.md) and [ADR index](docs/adr.d/
 
 ## Reuse and dependency direction
 
-- **Dependencies point down.** Driver modules (`src/drivers/{http,mcp,exec,fstop}.rs`) depend only on `crate::driver`, `crate::error`, and `crate::core` — never on each other. `src/core/` never imports `crate::drivers`. `src/main.rs` wires CLI arguments, profiles, drivers, and reporters together.
+- **Dependencies point down.** Driver modules in `src/drivers/` (HTTP, MCP, exec, and the environment lifecycle driver) depend only on `crate::driver`, `crate::error`, and `crate::core` — never on each other. `src/core/` never imports `crate::drivers`. `src/main.rs` wires CLI arguments, profiles, drivers, and reporters together.
 - **Keep core pure and deterministic.** YAML parsing, widget/template expansion, matrix cartesian expansion, variable interpolation, secret redaction, extraction, assertion evaluation, and report rendering live in `src/core/` and must be testable without sockets, Docker, or subprocesses.
 - **One concept, one implementation.** Share variable interpolation, redaction, JSONPath/field extraction, and structured error mapping in `src/core/`. Do not duplicate parsing or assertion logic inside individual protocol drivers.
 - **Avoid thin pass-through wrappers.** Call shared domain types directly instead of wrapping them in redundant adapter structs.
@@ -41,7 +41,7 @@ Start with the [specification](docs/specs/smokey.md) and [ADR index](docs/adr.d/
 | HTTP driver | Integration tests against an ephemeral local loopback HTTP server covering status, headers, JSON, timeouts, and error paths. |
 | MCP driver | Integration tests against a local loopback mock MCP server (Streamable HTTP + SSE) and local stdio process covering `initialize`, session headers, `tools/list`, and `tools/call`. |
 | Exec driver | Subprocess tests using portable commands covering exit codes, stdout/stderr capture, env passing, and timeouts. |
-| FSTOP adapter | Offline unit and fake-CLI tests covering `fstop dev --up-only`, `fstop env resources --json` parsing, readiness/teardown flow, and error propagation. |
+| Environment lifecycle adapter | Offline unit and fake-CLI tests covering external orchestrator bring-up, lifecycle envelope and endpoint-discovery parsing, readiness/teardown flow, and redacted error propagation. |
 | CLI command or flag | End-to-end tests driving the compiled `smokey` binary and asserting exit code and structured output. |
 
 ## CI and completion

@@ -4,7 +4,7 @@
 
 ## Context
 
-Modern services under FSTOP and in Azure expose HTTP APIs, Model Context Protocol (MCP) endpoints (Streamable HTTP and stdio), and CLI utilities. Smokey needs clean, independently testable drivers for all three without leaking transport crates into `smokey-core`.
+Modern services expose HTTP APIs, Model Context Protocol (MCP) endpoints (Streamable HTTP and stdio), and CLI utilities, whether they run on a laptop, in Docker/Compose or ephemeral stacks, or in the cloud. Smokey needs clean, independently testable drivers for all three without leaking transport crates into `smokey-core`.
 
 ## Decision and scope
 
@@ -30,5 +30,5 @@ Putting all protocols in one crate would pull `reqwest` and JSON-RPC framing int
 
 | Track | Scope | Prerequisites | PR | Status |
 | --- | --- | --- | --- | --- |
-| Track B | `src/drivers/http.rs` and `src/drivers/exec.rs` drivers + loopback/subprocess tests | None | TBD | Dispatched |
-| Track C | `src/drivers/mcp.rs` Streamable HTTP/SSE + stdio driver + mock server tests | None | TBD | Dispatched |
+| Track B | `src/drivers/http.rs` and `src/drivers/exec.rs` drivers + loopback/subprocess tests | None | #3 | Merged |
+| Track C | `src/drivers/mcp.rs` Streamable HTTP/SSE + stdio driver + mock server tests | None | #4 | Merged |
