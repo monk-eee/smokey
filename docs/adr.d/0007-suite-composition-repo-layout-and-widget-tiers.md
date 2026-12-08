@@ -1,6 +1,6 @@
 # ADR-0007: Suite composition, service-repo layout, and widget tiers
 
-- **Status:** Proposed
+- **Status:** Accepted
 
 ## Context
 

@@ -1,6 +1,6 @@
 # ADR-0005: Decoupled environment lifecycle hooks
 
-- **Status:** Proposed
+- **Status:** Accepted
 
 ## Context
 

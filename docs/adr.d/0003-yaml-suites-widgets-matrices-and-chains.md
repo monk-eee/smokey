@@ -1,6 +1,6 @@
 # ADR-0003: Declarative YAML suites, DRY widgets, matrices, and chained scenarios
 
-- **Status:** Proposed
+- **Status:** Accepted
 
 ## Context
 
