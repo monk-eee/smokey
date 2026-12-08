@@ -3,14 +3,13 @@ kind: Suite
 name: http-smoke
 profiles:
   local:
-    vars:
-      base_url: http://127.0.0.1:8080
+    endpoints:
+      api: http://127.0.0.1:8080
 scenarios:
   - id: readiness
-    steps:
-      - id: ready
-        protocol: http
-        method: GET
-        url: "{{ vars.base_url }}/health/ready"
-        expect:
-          status: 200
+    tags: [smoke]
+    http:
+      endpoint: api
+      path: /health/ready
+    expect:
+      status: 200

@@ -25,7 +25,6 @@ scenarios:
     steps:
       - id: tools
         mcp:
-          transport: streamable-http
           endpoint: mcp
           path: /mcp
           method: tools/list
