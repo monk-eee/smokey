@@ -1,4 +1,5 @@
 mod cli;
+mod init;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -21,6 +22,18 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Scaffold a starter suite (default `smokey/suite.yaml`) built on the shipped widgets.
+    Init {
+        /// Output directory, or an explicit `.yaml`/`.yml` suite file path.
+        #[arg(default_value = "smokey")]
+        dir: PathBuf,
+        /// Also probe an MCP endpoint with the `smokey-mcp-tools-list` widget.
+        #[arg(long)]
+        mcp: bool,
+        /// Overwrite an existing suite file.
+        #[arg(long)]
+        force: bool,
+    },
     /// Validate a YAML suite and every profile offline without executing any calls.
     Check {
         /// Path to the YAML suite file.
@@ -70,6 +83,7 @@ const ERROR_EXIT: u8 = 2;
 #[tokio::main]
 async fn main() -> ExitCode {
     let outcome = match Cli::parse().command {
+        Commands::Init { dir, mcp, force } => init::init(&dir, mcp, force),
         Commands::Check { suite, profile } => check(&suite, profile.as_deref()),
         Commands::List {
             suite,

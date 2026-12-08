@@ -8,12 +8,13 @@ use serde_json::Value;
 use tokio::process::Command;
 
 use crate::core::Redactor;
-use crate::driver::{FstopConfig, FstopEndpoints, FstopLifecycle, LifecycleConfig};
+use crate::driver::{EnvironmentLifecycle, FstopConfig, LifecycleConfig, LifecycleEndpoints};
 use crate::error::SmokeyError;
 
-/// Optional FSTOP CLI lifecycle adapter for Smokey.
+/// Optional environment lifecycle CLI adapter: runs a profile's `lifecycle:` commands (or the
+/// legacy `fstop:` block's translated commands) and discovers loopback endpoints.
 #[derive(Debug, Default)]
-pub struct FstopCliAdapter;
+pub struct LifecycleCliAdapter;
 
 fn command(cfg: &LifecycleConfig, args: &[String]) -> Command {
     let mut cmd = Command::new(&cfg.command);
@@ -40,7 +41,7 @@ async fn run(
     let output = cmd
         .output()
         .await
-        .map_err(|e| SmokeyError::Fstop(format!("could not run {operation}: {e}")))?;
+        .map_err(|e| SmokeyError::Lifecycle(format!("could not run {operation}: {e}")))?;
     if !output.status.success() {
         let json = serde_json::from_slice(&output.stdout).ok();
         return Err(failure(
@@ -96,12 +97,12 @@ fn failure(
             reason.push_str(safe.trim());
         }
     }
-    SmokeyError::Fstop(reason)
+    SmokeyError::Lifecycle(reason)
 }
 
 fn envelope(bytes: &[u8], operation: &str, cfg: &LifecycleConfig) -> Result<Value, SmokeyError> {
     let json: Value = serde_json::from_slice(bytes).map_err(|e| {
-        SmokeyError::Fstop(format!(
+        SmokeyError::Lifecycle(format!(
             "invalid {operation} JSON at line {}, column {}",
             e.line(),
             e.column()
@@ -113,7 +114,7 @@ fn envelope(bytes: &[u8], operation: &str, cfg: &LifecycleConfig) -> Result<Valu
         return Err(failure(operation, "unsuccessful outcome", Some(&json), cfg));
     }
     if cfg.legacy.is_some() && json.get("schema").is_some_and(|v| v != "fstop.cli.v1") {
-        return Err(SmokeyError::Fstop(format!(
+        return Err(SmokeyError::Lifecycle(format!(
             "unsupported fstop {operation} schema"
         )));
     }
@@ -155,7 +156,7 @@ fn named_endpoints(endpoints: &BTreeMap<String, String>) -> BTreeMap<&str, &Stri
 /// Bind discovered endpoint names and explicit logical aliases. Explicit names win.
 pub fn resolve_named_endpoints(
     aliases: &BTreeMap<String, String>,
-    found: &FstopEndpoints,
+    found: &LifecycleEndpoints,
 ) -> BTreeMap<String, String> {
     let names = named_endpoints(&found.endpoints);
     names
@@ -170,7 +171,7 @@ pub fn resolve_named_endpoints(
 /// Bind every named endpoint and the selected component's primary URL.
 pub fn resolve_endpoint_vars(
     cfg: &FstopConfig,
-    found: &FstopEndpoints,
+    found: &LifecycleEndpoints,
 ) -> BTreeMap<String, String> {
     let mut vars: BTreeMap<_, _> = resolve_named_endpoints(&cfg.endpoints, found)
         .into_iter()
@@ -191,18 +192,18 @@ pub fn resolve_endpoint_vars(
     vars
 }
 
-async fn discover(cfg: &LifecycleConfig, output: &[u8]) -> Result<FstopEndpoints, SmokeyError> {
+async fn discover(cfg: &LifecycleConfig, output: &[u8]) -> Result<LifecycleEndpoints, SmokeyError> {
     let mut dev = envelope(output, "up", cfg)?;
     let project = dev["project"]
         .as_str()
         .filter(|s| !s.is_empty() && !s.starts_with('-'))
-        .ok_or_else(|| SmokeyError::Fstop("invalid project in lifecycle envelope".into()))?
+        .ok_or_else(|| SmokeyError::Lifecycle("invalid project in lifecycle envelope".into()))?
         .to_owned();
     let seeded = match dev.pointer("/data/seeded") {
         None => None,
         Some(value) => Some(
             match Seeded::deserialize(value)
-                .map_err(|_| SmokeyError::Fstop("invalid fstop seed status".into()))?
+                .map_err(|_| SmokeyError::Lifecycle("invalid fstop seed status".into()))?
             {
                 Seeded::Flag(seeded) => seeded,
                 Seeded::Receipts(jobs) => {
@@ -226,7 +227,7 @@ async fn discover(cfg: &LifecycleConfig, output: &[u8]) -> Result<FstopEndpoints
     let endpoints = match dev.pointer("/data/endpoints") {
         None if cfg.discover.is_none() => BTreeMap::new(),
         value => BTreeMap::<String, String>::deserialize(value.unwrap_or(&Value::Null))
-            .map_err(|_| SmokeyError::Fstop("invalid lifecycle endpoints".into()))?,
+            .map_err(|_| SmokeyError::Lifecycle("invalid lifecycle endpoints".into()))?,
     };
     for endpoint in endpoints.values() {
         let local = reqwest::Url::parse(endpoint).ok().is_some_and(|url| {
@@ -238,7 +239,7 @@ async fn discover(cfg: &LifecycleConfig, output: &[u8]) -> Result<FstopEndpoints
             })
         });
         if !local {
-            return Err(SmokeyError::Fstop(
+            return Err(SmokeyError::Lifecycle(
                 "expected a loopback URL in discovered endpoints".into(),
             ));
         }
@@ -253,15 +254,15 @@ async fn discover(cfg: &LifecycleConfig, output: &[u8]) -> Result<FstopEndpoints
         .filter(|name| !names.contains_key(name))
         .collect();
     if !missing.is_empty() {
-        return Err(SmokeyError::Fstop(format!(
+        return Err(SmokeyError::Lifecycle(format!(
             "missing or ambiguous endpoint component(s): {}",
             missing.into_iter().collect::<Vec<_>>().join(", ")
         )));
     }
     if cfg.legacy.is_some() && endpoints.is_empty() {
-        return Err(SmokeyError::Fstop("fstop returned no endpoints".into()));
+        return Err(SmokeyError::Lifecycle("fstop returned no endpoints".into()));
     }
-    Ok(FstopEndpoints {
+    Ok(LifecycleEndpoints {
         project,
         endpoints,
         seeded,
@@ -269,8 +270,8 @@ async fn discover(cfg: &LifecycleConfig, output: &[u8]) -> Result<FstopEndpoints
 }
 
 #[async_trait]
-impl FstopLifecycle for FstopCliAdapter {
-    async fn bring_up(&self, cfg: &LifecycleConfig) -> Result<FstopEndpoints, SmokeyError> {
+impl EnvironmentLifecycle for LifecycleCliAdapter {
+    async fn bring_up(&self, cfg: &LifecycleConfig) -> Result<LifecycleEndpoints, SmokeyError> {
         cfg.validate().map_err(SmokeyError::Validation)?;
         let output = run(&mut command(cfg, &cfg.up), "up", cfg).await?;
         let result = discover(cfg, &output).await;
@@ -278,7 +279,7 @@ impl FstopLifecycle for FstopCliAdapter {
             && cfg.teardown
             && let Err(cleanup) = down(cfg).await
         {
-            return Err(SmokeyError::Fstop(format!("{cause}; {cleanup}")));
+            return Err(SmokeyError::Lifecycle(format!("{cause}; {cleanup}")));
         }
         result
     }

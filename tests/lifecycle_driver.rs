@@ -1,7 +1,9 @@
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
-use smokey::driver::{FstopConfig, FstopLifecycle};
-use smokey::drivers::fstop::{FstopCliAdapter, resolve_endpoint_vars, resolve_named_endpoints};
+use smokey::driver::{EnvironmentLifecycle, FstopConfig};
+use smokey::drivers::lifecycle::{
+    LifecycleCliAdapter, resolve_endpoint_vars, resolve_named_endpoints,
+};
 use smokey::error::SmokeyError;
 
 // A native shim avoids shebang/PATHEXT differences and never invokes a shell.
@@ -71,7 +73,7 @@ async fn inline_endpoints_do_not_require_resources() {
     let cfg = fixture(tmp.path());
     fs::write(tmp.path().join("dev"), r#"{"schema":"fstop.cli.v1","outcome":"succeeded","project":"local-api","data":{"project":"local-api","endpoints":{"api.http":"http://127.0.0.1:8081"},"seeded":true},"error":null}"#).unwrap();
     fs::remove_file(tmp.path().join("env")).unwrap();
-    let found = FstopCliAdapter.bring_up(&cfg.into()).await.unwrap();
+    let found = LifecycleCliAdapter.bring_up(&cfg.into()).await.unwrap();
     assert_eq!(found.endpoints["api.http"], "http://127.0.0.1:8081");
     assert_eq!(found.seeded, Some(true));
     assert_eq!(
@@ -87,7 +89,7 @@ async fn inline_endpoints_do_not_require_resources() {
 async fn lifecycle_uses_pack_directory_and_binds_discovered_urls() {
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = fixture(tmp.path());
-    let cli = FstopCliAdapter;
+    let cli = LifecycleCliAdapter;
     let found = cli.bring_up(&cfg.clone().into()).await.unwrap();
     assert_eq!(found.project, "local-api");
     assert_eq!(found.seeded, None);
@@ -125,7 +127,7 @@ async fn empty_inline_endpoints_fall_back_and_preserve_seed_status() {
         r#"{"project":"local-api","outcome":"ok","data":{"endpoints":{},"seeded":false}}"#,
     )
     .unwrap();
-    let found = FstopCliAdapter.bring_up(&cfg.into()).await.unwrap();
+    let found = LifecycleCliAdapter.bring_up(&cfg.into()).await.unwrap();
     assert_eq!(found.seeded, Some(false));
     assert_eq!(found.endpoints["api.http"], "http://127.0.0.1:8000");
     let calls = fs::read_to_string(tmp.path().join("calls")).unwrap();
@@ -149,7 +151,10 @@ async fn named_services_resolve_together_or_clean_up() {
         "seeded":[{"id":"fixture","outcome":"succeeded"}]
     }});
     fs::write(tmp.path().join("dev"), data.to_string()).unwrap();
-    let found = FstopCliAdapter.bring_up(&cfg.clone().into()).await.unwrap();
+    let found = LifecycleCliAdapter
+        .bring_up(&cfg.clone().into())
+        .await
+        .unwrap();
     assert_eq!(found.seeded, Some(true));
     let names = resolve_named_endpoints(&cfg.endpoints, &found);
     let vars = resolve_endpoint_vars(&cfg, &found);
@@ -161,13 +166,14 @@ async fn named_services_resolve_together_or_clean_up() {
         assert_eq!(names[alias], found.endpoints[component]);
         assert_eq!(vars[&format!("{alias}_url")], names[alias]);
     }
-    FstopCliAdapter
+    LifecycleCliAdapter
         .tear_down(&found.project, &cfg.clone().into())
         .await
         .unwrap();
     data["data"]["endpoints"] = serde_json::json!({"mcp":"http://localhost:1"});
     fs::write(tmp.path().join("dev"), data.to_string()).unwrap();
-    let SmokeyError::Fstop(message) = FstopCliAdapter.bring_up(&cfg.into()).await.unwrap_err()
+    let SmokeyError::Lifecycle(message) =
+        LifecycleCliAdapter.bring_up(&cfg.into()).await.unwrap_err()
     else {
         panic!("expected FSTOP error")
     };
@@ -193,7 +199,7 @@ async fn failures_expose_only_the_bounded_structured_diagnostic() {
             fs::write(path.join("fail"), "dev").unwrap();
             fs::write(path.join("failure-output"), json.to_string()).unwrap();
         }
-        let SmokeyError::Fstop(reason) = FstopCliAdapter
+        let SmokeyError::Lifecycle(reason) = LifecycleCliAdapter
             .bring_up(&cfg.clone().into())
             .await
             .unwrap_err()
@@ -208,7 +214,7 @@ async fn failures_expose_only_the_bounded_structured_diagnostic() {
         assert!(!reason.contains("private"));
     }
     fs::write(path.join("failure-output"), "private stdout").unwrap();
-    let error = FstopCliAdapter.bring_up(&cfg.into()).await.unwrap_err();
+    let error = LifecycleCliAdapter.bring_up(&cfg.into()).await.unwrap_err();
     assert!(!error.to_string().contains("private"));
 }
 
@@ -227,8 +233,8 @@ async fn lifecycle_failures_are_typed_and_discovery_failure_cleans_up() {
     ] {
         fs::write(path.join("env"), json).unwrap();
         assert!(matches!(
-            FstopCliAdapter.bring_up(&cfg.clone().into()).await,
-            Err(SmokeyError::Fstop(_))
+            LifecycleCliAdapter.bring_up(&cfg.clone().into()).await,
+            Err(SmokeyError::Lifecycle(_))
         ));
         assert_eq!(
             fs::read_to_string(path.join("calls"))
@@ -241,22 +247,22 @@ async fn lifecycle_failures_are_typed_and_discovery_failure_cleans_up() {
     for operation in ["dev", "env", "down"] {
         fs::write(path.join("fail"), operation).unwrap();
         let error = if operation == "down" {
-            FstopCliAdapter
+            LifecycleCliAdapter
                 .tear_down("local-api", &cfg.clone().into())
                 .await
                 .unwrap_err()
         } else {
-            FstopCliAdapter
+            LifecycleCliAdapter
                 .bring_up(&cfg.clone().into())
                 .await
                 .unwrap_err()
         };
-        assert!(matches!(error, SmokeyError::Fstop(_)));
+        assert!(matches!(error, SmokeyError::Lifecycle(_)));
         assert!(!error.to_string().contains("private child diagnostics"));
     }
     cfg.binary = Some(path.join("missing-fstop").to_str().unwrap().into());
     assert!(matches!(
-        FstopCliAdapter.bring_up(&cfg.into()).await,
-        Err(SmokeyError::Fstop(_))
+        LifecycleCliAdapter.bring_up(&cfg.into()).await,
+        Err(SmokeyError::Lifecycle(_))
     ));
 }

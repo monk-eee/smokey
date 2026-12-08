@@ -28,7 +28,7 @@ pub enum SmokeyError {
     Timeout { step: String, timeout_ms: u64 },
 
     #[error("environment lifecycle error: {0}")]
-    Fstop(String),
+    Lifecycle(String),
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

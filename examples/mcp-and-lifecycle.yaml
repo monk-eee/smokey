@@ -1,6 +1,6 @@
 apiVersion: smokey.dev/v1
 kind: Suite
-name: mcp-and-fstop
+name: mcp-and-lifecycle
 profiles:
   local:
     endpoints:
@@ -12,13 +12,16 @@ profiles:
       mcp: https://mcp.example.invalid
       api: https://api.example.invalid
       search: https://search.example.invalid
-  fstop:
-    fstop:
-      pack: ./fstop/pack.yaml
+  orchestrated:
+    lifecycle:
+      command: stackctl
+      up: [up, --json]
+      discover: [endpoints, "{project}", --json]
+      down: [down]
       endpoints:
-        mcp: mcp
-        api: api
-        search: search
+        mcp: mcp-svc
+        api: api-svc
+        search: search-svc
       teardown: true
 scenarios:
   - id: list-tools

@@ -367,6 +367,81 @@ async fn public_lifecycle_checks_offline_and_runs_configured_commands() {
     }
 }
 
+async fn smokey_in(cwd: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_smokey"))
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .await
+        .unwrap()
+}
+
+/// A scaffolded suite must pass `check`, lint with zero findings, and list `ids` offline.
+async fn assert_starter_suite(path: &Path, ids: &[&str], endpoints: &[&str]) {
+    let path = path.to_str().unwrap();
+    let check = smokey(&["check", path]).await;
+    assert!(check.status.success(), "{}", text(&check.stderr));
+    let lint = smokey(&["lint", path, "--deny-warnings"]).await;
+    assert_eq!(lint.status.code(), Some(0), "{}", text(&lint.stdout));
+    assert_eq!(text(&lint.stdout).trim(), "No lint findings.");
+    let list = smokey(&["list", path, "--json"]).await;
+    assert!(list.status.success(), "{}", text(&list.stderr));
+    let listing: Value = serde_json::from_slice(&list.stdout).unwrap();
+    let listed: Vec<&str> = listing["scenarios"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, ids);
+    assert_eq!(listing["required_endpoints"], serde_json::json!(endpoints));
+}
+
+#[tokio::test]
+async fn init_scaffolds_a_clean_starter_suite_in_the_default_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = smokey_in(dir.path(), &["init"]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let path = dir.path().join("smokey").join("suite.yaml");
+    let yaml = std::fs::read_to_string(&path).unwrap();
+    assert!(yaml.contains("use: smokey-http-health"), "{yaml}");
+    assert!(!yaml.contains("smokey-mcp-tools-list"), "{yaml}");
+    assert_starter_suite(&path, &["ready", "version"], &["api"]).await;
+}
+
+#[tokio::test]
+async fn init_mcp_writes_an_explicit_file_path_with_the_tools_list_probe() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nested").join("smoke.yml");
+    let out = smokey(&["init", path.to_str().unwrap(), "--mcp"]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let yaml = std::fs::read_to_string(&path).unwrap();
+    assert!(yaml.contains("use: smokey-mcp-tools-list"), "{yaml}");
+    assert_starter_suite(&path, &["ready", "version", "mcp-tools"], &["api", "mcp"]).await;
+}
+
+#[tokio::test]
+async fn init_refuses_to_overwrite_without_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("custom");
+    std::fs::create_dir(&target).unwrap();
+    let path = write(&target, "suite.yaml", "keep: me\n");
+    let target = target.to_str().unwrap();
+
+    let refused = smokey(&["init", target]).await;
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(
+        text(&refused.stderr).contains("--force"),
+        "{}",
+        text(&refused.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep: me\n");
+
+    let forced = smokey(&["init", target, "--force"]).await;
+    assert!(forced.status.success(), "{}", text(&forced.stderr));
+    assert_starter_suite(&path, &["ready", "version"], &["api"]).await;
+}
+
 #[tokio::test]
 async fn lint_reports_findings_offline_and_denies_warnings_on_request() {
     let dir = tempfile::tempdir().unwrap();

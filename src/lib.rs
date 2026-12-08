@@ -5,8 +5,8 @@ pub mod error;
 
 pub use core::SUITE_API_VERSION;
 pub use driver::{
-    ExecRequest, FstopConfig, FstopEndpoints, FstopLifecycle, HttpAuth, HttpBody, HttpMethod,
-    HttpRequest, McpRequest, McpTransport, StepDriver, StepRequest, StepResponse,
+    EnvironmentLifecycle, ExecRequest, FstopConfig, HttpAuth, HttpBody, HttpMethod, HttpRequest,
+    LifecycleEndpoints, McpRequest, McpTransport, StepDriver, StepRequest, StepResponse,
 };
 pub use error::SmokeyError;
 
