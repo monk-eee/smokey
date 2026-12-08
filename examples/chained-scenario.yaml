@@ -1,0 +1,25 @@
+apiVersion: smokey.dev/v1
+kind: Suite
+name: chained-scenario
+profiles:
+  local:
+    vars:
+      base_url: http://127.0.0.1:8080
+scenarios:
+  - id: catalog-lookup
+    steps:
+      - id: featured
+        protocol: http
+        method: GET
+        url: "{{ vars.base_url }}/catalog/featured"
+        expect:
+          status: 200
+          json_paths_present: ["$.id"]
+        extract:
+          item_id: json:$.id
+      - id: details
+        protocol: http
+        method: GET
+        url: "{{ vars.base_url }}/catalog/items/{{ steps.featured.item_id }}"
+        expect:
+          status: 200

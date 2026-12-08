@@ -1,0 +1,58 @@
+# Use as a steps template; no checkout of the template repository is needed.
+# extraArgs is a YAML list of individual arguments, never a shell command.
+parameters:
+  - name: suite
+    type: string
+  - name: profile
+    type: string
+    default: local
+  - name: version
+    type: string
+  - name: junitPath
+    type: string
+    default: smokey.junit.xml
+  - name: extraArgs
+    type: object
+    default: []
+
+steps:
+  - task: UsePythonVersion@0
+    inputs:
+      versionSpec: '3.11'
+  - task: PythonScript@0
+    displayName: Verify Smokey release and run suite
+    env:
+      SMOKEY_VERSION: ${{ parameters.version }}
+      SUITE: ${{ parameters.suite }}
+      PROFILE: ${{ parameters.profile }}
+      JUNIT: ${{ parameters.junitPath }}
+      EXTRA_ARGS: ${{ convertToJson(parameters.extraArgs) }}
+    inputs:
+      scriptSource: inline
+      script: |
+        import json, os, subprocess, sys, tempfile, urllib.request
+        from pathlib import Path
+
+        args = json.loads(os.environ["EXTRA_ARGS"])
+        if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+            raise ValueError("extraArgs must be a list of strings")
+        # Remote ADO templates are expanded at compile time, not checked out.
+        installer = "https://raw.githubusercontent.com/monk-eee/smokey/bd9f7d0bdb52bd3410fff64333b3017a4a10d97f/packaging/install.py"
+        with tempfile.TemporaryDirectory(dir=os.environ["AGENT_TEMPDIRECTORY"]) as tmp:
+            script = Path(tmp, "install.py")
+            with urllib.request.urlopen(installer, timeout=60) as response:
+                script.write_bytes(response.read())
+            dest = subprocess.check_output(
+                [sys.executable, "-I", script, os.environ["SMOKEY_VERSION"], "--temp-dir", tmp],
+                text=True).strip()
+            binary = Path(dest, "smokey.exe" if os.name == "nt" else "smokey")
+            result = subprocess.run([binary, "run", "--ci", "ado", "--profile", os.environ["PROFILE"],
+                                     "--junit", os.environ["JUNIT"], *args, "--", os.environ["SUITE"]])
+            sys.exit(result.returncode)
+  - task: PublishTestResults@2
+    displayName: Publish Smokey test results
+    condition: succeededOrFailed()
+    inputs:
+      testResultsFormat: JUnit
+      testResultsFiles: ${{ parameters.junitPath }}
+      failTaskOnMissingResultsFile: true
