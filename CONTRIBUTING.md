@@ -1,6 +1,6 @@
 # Contributing to Smokey
 
-Start with the [onboarding guide](ONBOARDING.md) and [product and technical specification](docs/specs/smokey.md). Discuss material changes to the YAML schema, protocol drivers, FSTOP integration, or CI outputs in a GitHub issue before implementing them. For security reports, use the [private reporting path](SECURITY.md). Participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md).
+Start with the [onboarding guide](ONBOARDING.md) and [product and technical specification](docs/specs/smokey.md). Discuss material changes to the YAML schema, protocol drivers, environment lifecycle hooks, or CI outputs in a GitHub issue before implementing them. For security reports, use the [private reporting path](SECURITY.md). Participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Design and review
 

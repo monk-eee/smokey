@@ -8,100 +8,112 @@
 [![Release](https://github.com/monk-eee/smokey/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/monk-eee/smokey/actions/workflows/release.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
 
-**One YAML smoke-test suite for your laptop, FSTOP, and CI.** Smokey is a single-binary Rust smoke and scenario testing framework. Write one declarative suite using reusable templates (widgets), matrices, and chained steps — run it locally under FSTOP, in PR validation, and against PPE or production in Azure DevOps (ADO) pipelines without maintaining separate CI scripts.
+**The environment orchestrator owns the stack; Smokey owns the verification.** Smokey is a standalone, single-binary Rust testing tool for **smoke tests**, **multi-step scenario tests**, and **verifiable proof receipts** across one or more endpoints. Write one declarative YAML suite and run it on your laptop, in Docker/Compose or ephemeral stacks, and in CI (GitHub Actions and Azure Pipelines) against `local`, `staging`, and `production`, with no separate CI scripts to maintain.
 
 [Specification](docs/specs/smokey.md) | [Architecture decisions](docs/adr.d/README.md) | [Onboarding](ONBOARDING.md) | [Contributing](CONTRIBUTING.md)
+
+## What Smokey verifies
+
+- **Smoke tests:** simple operational checks. Does the service start, does health respond, does a representative call work?
+- **Scenario tests:** multi-step behavioral flows across one or more services, for example `submit order -> bounded poll until processed -> retrieve artifact -> validate contents -> verify state transitions`.
+- **Proofs:** every run can write a deterministic, secret-redacted Proof Receipt (`--proof <path>`, `smokey.proof.v1`). It records the suite SHA-256, profile, target endpoint names and origins, Smokey version, timestamps, per-step outcomes, assertion checks, post-redaction body digests, poll/retry attempts, and the overall verdict, for use as CI or release evidence.
+
+## Design invariants
+
+- **Black-box verification.** Smokey verifies what a running system does, not how its internal implementation works. Suites check observable behavior: wire contracts, state transitions visible through endpoints, latency, and failure recovery. They never inspect service databases, code internals, or an orchestrator's private state.
+- **One scenario model.** There is exactly one canonical `smokey.dev/v1` YAML syntax, implemented by [`src/core/schema.rs`](src/core/schema.rs), with no aliases or alternative spellings. CI parses every example and every documented suite, including the one below, through the same parser, so docs and examples can't drift from the schema.
 
 ## Why Smokey
 
 - **Tests are YAML, not copy-pasted curl scripts.** Exercise HTTP endpoints, MCP servers (Streamable HTTP and stdio), and CLI commands with built-in assertions on status, JSON fields, headers, latency, and exit codes.
-- **DRY by design.** Define reusable component widgets/templates once (for example, `health-check`, `mcp-tool-call`, or `authenticated-get`), expand matrices (`locales x queries`), and chain multi-step scenarios by extracting variables from earlier responses.
-- **Same suite everywhere.** Environment profiles hold only what varies — base URLs, timeouts, auth sources, and optional FSTOP hooks. No separate "CI version" of the tests.
-- **Works cleanly with FSTOP.** Suites live in your service repository. Locally, Smokey can drive FSTOP (`fstop dev --up-only` -> bind loopback endpoints -> run suite -> optional `fstop down`). Inside FSTOP reviewed runs, Smokey can run as a `suite-job/v1` container emitting `{"passed":[...]}`.
-- **CI-native in Azure DevOps and GitHub.** Emits JUnit XML test results, ADO `##vso[task.logissue]` error annotations, GitHub Actions annotations, and structured JSON receipts, with secret redaction enforced across all outputs.
+- **Multiple endpoints are first-class.** Each profile names its endpoints (`api`, `catalog`, `orders`, `mcp`, ...), and steps target them with `endpoint:` + `path:`, so cross-service scenarios run unchanged in every environment. `smokey check` fails if any profile is missing an endpoint, fixture, or required variable that the suite uses.
+- **DRY, but YAML is not a programming language.** Reuse flat widgets, expand matrices, and chain steps by extracting values. There are no `if`/`else` branches, no general-purpose loops, and no scripting. Async work uses a bounded `poll:`, and transient failures use an explicit `retries:` policy.
+- **Isolated, deterministic, and explainable.** Scenarios share no state, `--shuffle` exposes hidden ordering dependencies, timeouts are explicit, and every failure reports `check`/`expected`/`observed` with secrets redacted.
+- **Discoverable and targetable.** `smokey list --suite smokey/suite.yaml --json` describes every expanded scenario offline. `smokey run --scenario <id>` or `--tag <tag>` runs exactly the selected scenarios, and a selection that matches nothing fails.
+- **Works with any environment orchestrator, or none.** An optional lifecycle hook can call your orchestrator's CLI to bring a stack up, discover its endpoints, run the suite, and tear it down. Smokey can also run inside an orchestrator as a container that emits a `{"passed":[...]}` summary.
+- **CI-native in GitHub Actions and Azure Pipelines.** Smokey emits JUnit XML, Azure Pipelines `##vso[task.logissue]` errors, GitHub Actions annotations, and proof receipts, and redacts secrets in every one of them.
 
 ## Example suite
+
+Two smoke checks share one widget. A chained scenario submits an order, polls within a bounded budget until it's processed, then verifies the result through an MCP server. Locally, an orchestrator lifecycle hook discovers the `orders` and `mcp` endpoints; in `staging` the profile names them. Fields marked [Proposed in the specification](docs/specs/smokey.md#3-suite-schema-smokeydevv1) (such as `endpoints`, `fixtures`, `poll`, and `lifecycle`) are part of the target contract that the schema is being extended to.
 
 ```yaml
 apiVersion: smokey.dev/v1
 kind: Suite
-name: learn-mcp-smoke
+name: orders-smoke
+
+defaults:
+  headers: { Authorization: "Bearer {{ secrets.api_token }}" }
 
 profiles:
-  local:
-    vars:
-      base_url: http://127.0.0.1:8080
-    timeout_ms: 5000
-  fstop:
-    fstop:
-      pack: ./fstop
-      component: mcp
-      teardown: false
-    timeout_ms: 10000
-  ppe:
-    vars:
-      base_url: https://ppe.example.com
-    secrets:
-      api_token: env:SMOKEY_PPE_TOKEN
+  local:                        # orders and mcp endpoints discovered from the orchestrator
+    secrets: { api_token: "env:SMOKEY_LOCAL_TOKEN" }
+    fixtures: { sku: demo-001 }
+    lifecycle:
+      command: stackctl
+      up: [up, --json]
+      down: [down]
+      teardown: true
+  staging:
+    endpoints:
+      orders: https://orders.staging.example.com
+      mcp: https://mcp.staging.example.com
+    secrets: { api_token: "env:SMOKEY_STAGING_TOKEN" }
+    fixtures: { sku: canary-001 }
     timeout_ms: 15000
 
 widgets:
   health-check:
-    protocol: http
-    method: GET
-    path: "{{ path }}"
-    expect:
-      status: 200
-      max_latency_ms: 1000
-
-  mcp-tool:
-    protocol: mcp
-    transport: streamable-http
-    endpoint: "{{ base_url }}/mcp"
-    method: tools/call
-    tool: "{{ tool }}"
-    params: "{{ params }}"
-    expect:
-      jsonrpc: result
+    params: { target: null }
+    http: { endpoint: "{{ target }}", path: /health/ready }
+    expect: { status: 200, max_latency_ms: 1000 }
 
 scenarios:
-  - id: health
+  - id: orders-health
+    tags: [smoke, probe]
     use: health-check
-    with:
-      path: "{{ base_url }}/health/ready"
+    with: { target: orders }
 
-  - id: search-matrix
-    matrix:
-      locale: ["en-us", "ja-jp"]
-      query: ["azure storage", "rust"]
-    use: mcp-tool
-    with:
-      tool: search_docs
-      params:
-        locale: "{{ matrix.locale }}"
-        query: "{{ matrix.query }}"
-    expect:
-      json_paths_present: ["result.content"]
+  - id: mcp-health
+    tags: [smoke, probe]
+    use: health-check
+    with: { target: mcp }
 
-  - id: auth-then-query
+  - id: order-then-search
+    description: Submitted order becomes searchable through MCP
+    tags: [scenario]
     steps:
-      - id: mint-session
-        protocol: http
-        method: POST
-        url: "{{ base_url }}/api/session"
+      - id: submit
+        http:
+          method: POST
+          endpoint: orders
+          path: /orders
+          json: { sku: "{{ fixture.sku }}", quantity: 1 }
+        retries: { attempts: 3, backoff_ms: 200 }
+        expect: { status: 202 }
+        extract: { order_id: "json:$.id" }
+      - id: wait-processed
+        http:
+          endpoint: orders
+          path: /orders/{{ steps.submit.order_id }}
+        poll: { interval_ms: 500, timeout_ms: 30000 }
         expect:
           status: 200
-        extract:
-          session_id: json:$.sessionId
-      - id: fetch-profile
-        protocol: http
-        method: GET
-        url: "{{ base_url }}/api/profile"
-        headers:
-          X-Session-Id: "{{ steps.mint-session.session_id }}"
+          json_equals: { "$.state": processed }
+      - id: verify-via-mcp
+        mcp:
+          transport: streamable-http
+          endpoint: mcp
+          path: /mcp
+          method: tools/call
+          tool: search_orders
+          params: { order_id: "{{ steps.submit.order_id }}" }
         expect:
-          status: 200
+          jsonrpc: result
+          json_contains: { "$.result.content": "{{ steps.submit.order_id }}" }
 ```
+
+Run it with `smokey run smokey/suite.yaml --profile staging --junit results.xml --proof proof.json`.
 
 ## Build from source
 
@@ -118,12 +130,12 @@ Smokey ships as a single modular Rust crate (`smokey`, [ADR-0002](docs/adr.d/000
 
 | Module | Responsibility |
 | --- | --- |
-| [src/core/](src/core) | YAML suite schema, widget/template expansion, matrix expansion, profile/secret redaction, chained scenario runner, assertion engine, reporters |
+| [src/core/](src/core) | YAML suite schema, include/widget/matrix expansion, profiles with named endpoints, secret redaction, isolated chained scenario runner with bounded `poll:` / `retries:`, assertion engine, list/proof/JUnit/CI reporters |
 | [src/drivers/http.rs](src/drivers/http.rs) | HTTP protocol driver |
 | [src/drivers/mcp.rs](src/drivers/mcp.rs) | MCP JSON-RPC 2.0 driver (Streamable HTTP + SSE + stdio) |
 | [src/drivers/exec.rs](src/drivers/exec.rs) | CLI command execution driver |
-| [src/drivers/fstop.rs](src/drivers/fstop.rs) | Optional FSTOP lifecycle driver (`fstop dev` / `env resources` / `down`) |
-| [src/main.rs](src/main.rs) | CLI entry point (`check`, `run`, `doctor`) and driver/reporter wiring |
+| [src/drivers/](src/drivers) | Optional environment lifecycle driver (external orchestrator CLI bring-up, endpoint discovery, teardown) |
+| [src/main.rs](src/main.rs) | CLI entry point (`check`, `list`, `run`, `doctor`) and driver/reporter wiring |
 
 ## CI and release pipelines
 

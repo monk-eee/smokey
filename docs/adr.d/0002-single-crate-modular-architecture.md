@@ -4,18 +4,18 @@
 
 ## Context
 
-Smokey combines deterministic YAML schema/expansion/assertion/reporting logic with four concise protocol and lifecycle drivers (HTTP, MCP, CLI exec, and FSTOP) behind one CLI executable. Splitting small 150–400 line drivers into separate Cargo crates on Day 1 creates lockstep manifest churn, slower cold builds, and unnecessary crate boilerplate without delivering real reuse or compilation-isolation benefits.
+Smokey combines deterministic YAML schema/expansion/assertion/reporting logic with four concise protocol and lifecycle drivers (HTTP, MCP, CLI exec, and an optional external environment lifecycle hook) behind one CLI executable. Splitting small 150–400 line drivers into separate Cargo crates on Day 1 creates lockstep manifest churn, slower cold builds, and unnecessary crate boilerplate without delivering real reuse or compilation-isolation benefits.
 
 ## Decision and scope
 
 Start Smokey as a **single Rust crate** (`smokey`, Edition 2024, `unsafe_code = "forbid"`) organized into strict internal modules with downward dependencies:
 
-- `src/error.rs` & `src/driver.rs`: shared error enum (`SmokeyError`) and trait boundaries (`StepDriver`, `FstopLifecycle`).
+- `src/error.rs` & `src/driver.rs`: shared error enum (`SmokeyError`) and trait boundaries (`StepDriver` and the environment lifecycle trait).
 - `src/core/`: pure, socket-free YAML schema, widget/matrix expansion, profile/secret redaction, chained-step engine, assertion evaluator, and reporters. Must not import `src/drivers/`.
-- `src/drivers/{http,mcp,exec,fstop}.rs`: independent protocol and lifecycle drivers implementing `StepDriver` / `FstopLifecycle`. Driver modules must not import each other.
+- `src/drivers/`: independent HTTP, MCP, exec, and environment lifecycle driver modules implementing `StepDriver` or the lifecycle trait. Driver modules must not import each other.
 - `src/lib.rs` & `src/main.rs`: public library exports and CLI binary wiring (`check`, `run`, `doctor`).
 
-Extract a separate library crate only when an external Rust consumer (such as `f-stop`) actually needs to depend on it directly.
+Extract a separate library crate only when an external Rust consumer actually needs to depend on it directly.
 
 ## Alternatives and consequences
 

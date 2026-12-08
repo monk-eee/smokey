@@ -6,7 +6,7 @@ Use [GitHub's private vulnerability reporting form](https://github.com/monk-eee/
 
 ## Secret handling invariants
 
-- Smokey is designed to run in CI (Azure DevOps and GitHub Actions) against both local stacks and live environments (PPE, production).
+- Smokey is designed to run in CI (Azure DevOps and GitHub Actions) against both local stacks and live environments (staging, production).
 - Secrets are referenced via profile indirection (`env:VAR_NAME`), never committed in YAML suites.
 - Every declared secret value is registered with Smokey's redactor and scrubbed from console logs, JUnit XML, ADO `##vso` messages, GitHub annotations, and JSON receipts.
 
