@@ -60,7 +60,7 @@ Needs beyond this line belong in the service's own test code or in the environme
 | --- | --- | --- |
 | Suite | `apiVersion`, `kind`, `name`, `description`, `include`, `defaults`, `profiles`, `widgets`, `scenarios` | `require_vars`, `setup`, `teardown` (F2) |
 | `defaults` | `timeout_ms`, `retries`, `headers`, `vars` | — |
-| Profile | `vars`, `secrets`, `timeout_ms`, `retries` | `endpoints`, `fixtures`, `run_setup` (F2); `lifecycle` (F3) |
+| Profile | `vars`, `secrets`, `timeout_ms`, `retries`, `endpoints`, `fixtures`, `run_setup`, `lifecycle` | — |
 | Widget | `description`, `params`, one step body | widgets may not `use:` other widgets (F2) |
 | Scenario | `id`, `description`, `tags`, `matrix`, `steps` *or* one inline step, `finally` | — |
 | Step | `id`, exactly one of `use` (+ `with`) / `http` / `mcp` / `exec`, `expect`, `extract`, `retries`, `timeout_ms` | `poll` (F2) |
@@ -82,7 +82,7 @@ A suite file (`*.yaml` / `*.yml`) contains:
   - `secrets`: secret name -> `env:VAR_NAME`, resolved at runtime and registered for redaction.
   - `timeout_ms`, `retries`: per-profile defaults.
   - `run_setup` (**Proposed**): boolean, default `true`, gating suite `setup:` / `teardown:` for this profile ([§3.1](#31-suite-setup-fixtures-and-static-profile-parity)).
-  - `lifecycle` (**Proposed**): optional external environment lifecycle hook ([§6.2](#62-lifecycle-profile-block)).
+  - `lifecycle`: optional external environment lifecycle hook ([§6.2](#62-lifecycle-profile-block)).
 - `setup` / `teardown` (**Proposed**): suite-level step lists run once before / after all scenarios.
 - `widgets`: map of flat, reusable step templates. A widget declares its parameters explicitly in `params:` (a `null` default marks a parameter required) plus one step body (`http:` / `mcp:` / `exec:`, with optional `expect:` / `extract:` / `retries:` / `poll:` / `timeout_ms`). Inside the body, parameters are referenced bare (`{{ base_path }}`); dotted placeholders are resolved at runtime. Built-in widgets ship in the binary under the reserved `smokey-` prefix, which local widgets cannot use: `smokey-http-health` (`endpoint`, `path` default `/health/ready`; expects status 200 within 1000 ms), `smokey-http-json-get` (`endpoint`, `path`; expects status 200 and `content_type: application/json`), and `smokey-mcp-tools-list` (`endpoint`, `path` default `/mcp`; expects a JSON-RPC result with `$.result.tools`). A caller's `expect:` tightens or overrides a built-in's checks.
 - `scenarios`: ordered list. Each scenario has an `id`, optional `description` (used as its title), `tags`, and `matrix: { key: [v1, v2] }` (expanding into deterministic cases `<id>[k1=v1,k2=v2]`), and either a `steps:` chain (each step needs an `id`) or one inline step (whose `id` defaults to the scenario `id`). An optional `finally:` step runs best-effort cleanup after the chain.
@@ -283,7 +283,7 @@ Other envelope fields (such as a `schema` identifier) are ignored.
 | `teardown` | bool | `false` | Run `down` on exit |
 | `clean` | bool | `false` | Add `--clean` to `down` for full volume/state teardown; requires `teardown: true` |
 
-The entire block is **Proposed** (Track F3), and it generalizes the lifecycle driver already in `src/drivers/`.
+Selecting the profile activates its hook; `smokey run --lifecycle` is not required. Arguments are passed directly to the configured executable, without a shell. Discovered URLs must use loopback hosts; bind remote services as static profile endpoints instead.
 
 Multi-service example — the same `api` + `mcp` scenario runs identically against an orchestrated local stack and against `production`:
 

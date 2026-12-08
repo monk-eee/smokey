@@ -71,7 +71,7 @@ async fn inline_endpoints_do_not_require_resources() {
     let cfg = fixture(tmp.path());
     fs::write(tmp.path().join("dev"), r#"{"schema":"fstop.cli.v1","outcome":"succeeded","project":"local-api","data":{"project":"local-api","endpoints":{"api.http":"http://127.0.0.1:8081"},"seeded":true},"error":null}"#).unwrap();
     fs::remove_file(tmp.path().join("env")).unwrap();
-    let found = FstopCliAdapter.bring_up(&cfg).await.unwrap();
+    let found = FstopCliAdapter.bring_up(&cfg.into()).await.unwrap();
     assert_eq!(found.endpoints["api.http"], "http://127.0.0.1:8081");
     assert_eq!(found.seeded, Some(true));
     assert_eq!(
@@ -88,7 +88,7 @@ async fn lifecycle_uses_pack_directory_and_binds_discovered_urls() {
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = fixture(tmp.path());
     let cli = FstopCliAdapter;
-    let found = cli.bring_up(&cfg).await.unwrap();
+    let found = cli.bring_up(&cfg.clone().into()).await.unwrap();
     assert_eq!(found.project, "local-api");
     assert_eq!(found.seeded, None);
     let vars = resolve_endpoint_vars(&cfg, &found);
@@ -100,9 +100,11 @@ async fn lifecycle_uses_pack_directory_and_binds_discovered_urls() {
     let vars = resolve_endpoint_vars(&cfg, &found);
     assert_eq!(vars["selected"], vars["web_url"]);
     assert!(!vars.contains_key("base_url"));
-    cli.tear_down(&found.project, &cfg).await.unwrap();
+    cli.tear_down(&found.project, &cfg.clone().into())
+        .await
+        .unwrap();
     cfg.teardown = true;
-    cli.tear_down(&found.project, &cfg).await.unwrap();
+    cli.tear_down(&found.project, &cfg.into()).await.unwrap();
     let calls = fs::read_to_string(tmp.path().join("calls")).unwrap();
     assert_eq!(
         calls.lines().collect::<Vec<_>>(),
@@ -123,7 +125,7 @@ async fn empty_inline_endpoints_fall_back_and_preserve_seed_status() {
         r#"{"project":"local-api","outcome":"ok","data":{"endpoints":{},"seeded":false}}"#,
     )
     .unwrap();
-    let found = FstopCliAdapter.bring_up(&cfg).await.unwrap();
+    let found = FstopCliAdapter.bring_up(&cfg.into()).await.unwrap();
     assert_eq!(found.seeded, Some(false));
     assert_eq!(found.endpoints["api.http"], "http://127.0.0.1:8000");
     let calls = fs::read_to_string(tmp.path().join("calls")).unwrap();
@@ -147,9 +149,9 @@ async fn named_services_resolve_together_or_clean_up() {
         "seeded":[{"id":"fixture","outcome":"succeeded"}]
     }});
     fs::write(tmp.path().join("dev"), data.to_string()).unwrap();
-    let found = FstopCliAdapter.bring_up(&cfg).await.unwrap();
+    let found = FstopCliAdapter.bring_up(&cfg.clone().into()).await.unwrap();
     assert_eq!(found.seeded, Some(true));
-    let names = resolve_named_endpoints(&cfg, &found);
+    let names = resolve_named_endpoints(&cfg.endpoints, &found);
     let vars = resolve_endpoint_vars(&cfg, &found);
     for (alias, component) in [
         ("mcp", "mcp"),
@@ -160,12 +162,13 @@ async fn named_services_resolve_together_or_clean_up() {
         assert_eq!(vars[&format!("{alias}_url")], names[alias]);
     }
     FstopCliAdapter
-        .tear_down(&found.project, &cfg)
+        .tear_down(&found.project, &cfg.clone().into())
         .await
         .unwrap();
     data["data"]["endpoints"] = serde_json::json!({"mcp":"http://localhost:1"});
     fs::write(tmp.path().join("dev"), data.to_string()).unwrap();
-    let SmokeyError::Fstop(message) = FstopCliAdapter.bring_up(&cfg).await.unwrap_err() else {
+    let SmokeyError::Fstop(message) = FstopCliAdapter.bring_up(&cfg.into()).await.unwrap_err()
+    else {
         panic!("expected FSTOP error")
     };
     assert!(message.contains("backend") && message.contains("index.http"));
@@ -190,7 +193,11 @@ async fn failures_expose_only_the_bounded_structured_diagnostic() {
             fs::write(path.join("fail"), "dev").unwrap();
             fs::write(path.join("failure-output"), json.to_string()).unwrap();
         }
-        let SmokeyError::Fstop(reason) = FstopCliAdapter.bring_up(&cfg).await.unwrap_err() else {
+        let SmokeyError::Fstop(reason) = FstopCliAdapter
+            .bring_up(&cfg.clone().into())
+            .await
+            .unwrap_err()
+        else {
             panic!("expected FSTOP error")
         };
         let (_, diagnostic) = reason.split_once("): ").unwrap();
@@ -201,7 +208,7 @@ async fn failures_expose_only_the_bounded_structured_diagnostic() {
         assert!(!reason.contains("private"));
     }
     fs::write(path.join("failure-output"), "private stdout").unwrap();
-    let error = FstopCliAdapter.bring_up(&cfg).await.unwrap_err();
+    let error = FstopCliAdapter.bring_up(&cfg.into()).await.unwrap_err();
     assert!(!error.to_string().contains("private"));
 }
 
@@ -220,7 +227,7 @@ async fn lifecycle_failures_are_typed_and_discovery_failure_cleans_up() {
     ] {
         fs::write(path.join("env"), json).unwrap();
         assert!(matches!(
-            FstopCliAdapter.bring_up(&cfg).await,
+            FstopCliAdapter.bring_up(&cfg.clone().into()).await,
             Err(SmokeyError::Fstop(_))
         ));
         assert_eq!(
@@ -235,18 +242,21 @@ async fn lifecycle_failures_are_typed_and_discovery_failure_cleans_up() {
         fs::write(path.join("fail"), operation).unwrap();
         let error = if operation == "down" {
             FstopCliAdapter
-                .tear_down("local-api", &cfg)
+                .tear_down("local-api", &cfg.clone().into())
                 .await
                 .unwrap_err()
         } else {
-            FstopCliAdapter.bring_up(&cfg).await.unwrap_err()
+            FstopCliAdapter
+                .bring_up(&cfg.clone().into())
+                .await
+                .unwrap_err()
         };
         assert!(matches!(error, SmokeyError::Fstop(_)));
         assert!(!error.to_string().contains("private child diagnostics"));
     }
     cfg.binary = Some(path.join("missing-fstop").to_str().unwrap().into());
     assert!(matches!(
-        FstopCliAdapter.bring_up(&cfg).await,
+        FstopCliAdapter.bring_up(&cfg.into()).await,
         Err(SmokeyError::Fstop(_))
     ));
 }

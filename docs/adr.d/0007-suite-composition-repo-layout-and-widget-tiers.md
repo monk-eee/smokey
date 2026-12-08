@@ -75,6 +75,6 @@ The cost is that large suites need explicit include lists and that teams wanting
 
 | Track | Scope | Prerequisites | PR | Status |
 | --- | --- | --- | --- | --- |
-| Track F0 | This ADR and the matching specification sections | None | #6 | In review |
-| Track F2 | `src/core/` static `include:` resolution with `SuiteFragment` documents, flat-widget enforcement, and duplicate detection | Track A, Track F0 | Track G PR | In review |
-| Track G | Built-in widget library embedded in the binary with the reserved `smokey-` prefix | Track F2 | Track G PR | In review |
+| Track F0 | This ADR and the matching specification sections | None | #6 | Merged |
+| Track F2 | Static `include:` resolution with `SuiteFragment` documents, flat-widget enforcement, and duplicate detection | Track A, Track F0 | #16 | Merged |
+| Track G | Built-in widget library embedded in the binary with the reserved `smokey-` prefix | Track F2 | #16 | Merged |

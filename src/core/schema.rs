@@ -11,7 +11,7 @@ pub use super::expect::{
 };
 use super::lenient;
 use super::redact::parse_secret_ref;
-use crate::driver::{FstopConfig, HttpAuth, HttpMethod, McpTransport};
+use crate::driver::{FstopConfig, HttpAuth, HttpMethod, LifecycleConfig, McpTransport};
 use crate::error::SmokeyError;
 
 /// Expected `apiVersion` for Smokey v1 YAML suites.
@@ -146,6 +146,8 @@ pub struct Profile {
     pub retries: Option<RetryPolicy>,
     #[serde(default)]
     pub fstop: Option<FstopConfig>,
+    #[serde(default)]
+    pub lifecycle: Option<LifecycleConfig>,
     /// Named base URLs (`api: http://127.0.0.1:8080`) layered over `defaults.endpoints`.
     #[serde(default)]
     pub endpoints: BTreeMap<String, String>,
@@ -668,6 +670,12 @@ impl Suite {
             }
             if let Some(retries) = &profile.retries {
                 retries.validate().map_err(ctx)?;
+            }
+            if let Some(cfg) = &profile.lifecycle {
+                if profile.fstop.is_some() {
+                    return Err(ctx("declare only one lifecycle hook per profile".into()));
+                }
+                cfg.validate().map_err(ctx)?;
             }
             if profile
                 .fstop

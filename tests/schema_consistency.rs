@@ -3,7 +3,6 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{Map, Value};
 use smokey::core::builtins::BUILTIN_WIDGETS_YAML;
 use smokey::core::{builtin_widgets, list_suite, parse_suite, validate_all_profiles};
 
@@ -43,45 +42,6 @@ fn suite_blocks(markdown: &str) -> Vec<(usize, String)> {
     blocks
 }
 
-/// The documented `lifecycle:` profile block is the Proposed public name (spec §6.2, Track F3)
-/// of the implemented profile lifecycle hook. Until the schema accepts it, translate it so every
-/// other field is still checked strictly. Delete this shim once `lifecycle:` parses natively.
-fn with_implemented_lifecycle(yaml: &str) -> Option<String> {
-    let mut doc: Value = serde_yaml_ng::from_str(yaml).expect("snippet is YAML");
-    let profiles = doc.get_mut("profiles")?.as_object_mut()?;
-    let mut translated = false;
-    for profile in profiles.values_mut().filter_map(Value::as_object_mut) {
-        let Some(Value::Object(hook)) = profile.remove("lifecycle") else {
-            continue;
-        };
-        for key in hook.keys() {
-            assert!(
-                [
-                    "command",
-                    "up",
-                    "discover",
-                    "down",
-                    "endpoints",
-                    "teardown",
-                    "clean"
-                ]
-                .contains(&key.as_str()),
-                "unknown lifecycle field '{key}'"
-            );
-        }
-        let mut implemented = Map::new();
-        implemented.insert("pack".into(), ".".into());
-        for key in ["endpoints", "teardown", "clean"] {
-            if let Some(value) = hook.get(key) {
-                implemented.insert(key.into(), value.clone());
-            }
-        }
-        profile.insert("fstop".into(), Value::Object(implemented));
-        translated = true;
-    }
-    translated.then(|| serde_yaml_ng::to_string(&doc).expect("re-serialize snippet"))
-}
-
 #[test]
 fn every_example_suite_is_canonical() {
     let mut checked = 0;
@@ -107,16 +67,7 @@ fn every_documented_suite_snippet_is_canonical() {
         assert!(!blocks.is_empty(), "{}: no suite snippets", doc.display());
         for (line, yaml) in blocks {
             let label = format!("{}:{line}", doc.display());
-            match with_implemented_lifecycle(&yaml) {
-                Some(translated) => {
-                    assert!(
-                        parse_suite(&yaml).is_err(),
-                        "{label}: `lifecycle:` now parses natively; remove the test shim"
-                    );
-                    assert_canonical(&label, &translated);
-                }
-                None => assert_canonical(&label, &yaml),
-            }
+            assert_canonical(&label, &yaml);
         }
     }
 }

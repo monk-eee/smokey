@@ -27,7 +27,7 @@ pub enum SmokeyError {
     #[error("step '{step}' timed out after {timeout_ms} ms")]
     Timeout { step: String, timeout_ms: u64 },
 
-    #[error("fstop lifecycle error: {0}")]
+    #[error("environment lifecycle error: {0}")]
     Fstop(String),
 
     #[error("I/O error: {0}")]

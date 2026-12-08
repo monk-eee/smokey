@@ -61,8 +61,9 @@ Making an orchestrator the sole runner would block running the same YAML suite a
 | Track | Scope | Prerequisites | PR | Status |
 | --- | --- | --- | --- | --- |
 | Track D | Lifecycle driver in `src/drivers/` + fake-CLI tests + CI templates & examples | None | #5 | Merged |
-| Track F0 | Spec, README, and ADR alignment: positioning, design invariants, environment lifecycle hooks, named endpoints, non-goals, discovery, proofs, suite composition, and fault-detection quality bar | None | #6 | In review |
+| Track F0 | Public specification, README, and ADR alignment | None | #6 | Merged |
 | Track F1 | Lifecycle driver: envelope parsing, discovered endpoints populating named profile endpoints (renames), `clean`, `seeded`, redacted `error.message` | Track D, Track F0 | #8 | Merged |
-| Track F3 | Generalize the lifecycle hook to the orchestrator-neutral `lifecycle:` profile block (`command`, `up`, `discover`, `down`, `endpoints`, `teardown`, `clean`) in `src/driver.rs` and `src/drivers/`, replacing orchestrator-specific config fields | Track F1, Track F0 | TBD | Planned |
-| Track F2 | `src/core/`: named endpoints, `poll:`, `fixtures:` / `require_vars`, `setup:` / `teardown:`, static parity in `smokey check`, `smokey.list.v1`, `--scenario` / `--tag` selection with zero-match failure and `--format summary`, `smokey.proof.v1` receipts | Track A, Track F0 | TBD | Planned |
-| Track E | `src/main.rs` CLI wiring end to end + E2E tests + `tests/schema_consistency.rs` + `tests/fault_detection.rs` six-defect proof suite + ADR acceptance | Tracks A, B, C, D, F1, F2, F3 | TBD | Planned |
+| Track F2 | Named endpoints, profile parity, discovery, selection, and proof receipts | Track A, Track F0 | #9 | Merged |
+| Track E | CLI wiring, summary output, schema consistency and fault-detection tests | Tracks A, B, C, D, F1, F2 | #14 | Merged |
+| Suite linting | Offline lint rules and CLI integration | Track F2 (rules); Track E (CLI) | #13, #15 | Merged |
+| Track F3 | Public `lifecycle:` hook and direct validation of documented suites | Tracks F0, F1, E | This PR | In review |

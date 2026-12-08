@@ -233,26 +233,28 @@ async fn run_fails_on_assertions_and_empty_selection_without_leaking_secrets() {
     }
 }
 
-#[tokio::test]
-async fn lifecycle_hook_injects_endpoints_and_always_tears_down() {
-    let dir = tempfile::tempdir().unwrap();
+async fn fake_lifecycle(dir: &Path) -> PathBuf {
     let source = write(
-        dir.path(),
+        dir,
         "fake.rs",
-        r#"use std::io::Write;
+        r##"use std::io::Write;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut log = std::fs::OpenOptions::new().create(true).append(true).open("calls").unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let root = exe.parent().unwrap();
+    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(root.join("calls")).unwrap();
     writeln!(log, "{}", args.join(" ")).unwrap();
     if args[0] == "dev" {
         print!("{}", std::fs::read_to_string("envelope.json").unwrap());
+    } else if args[0] == "start" {
+        print!(r#"{{"outcome":"ok","project":"e2e-stack"}}"#);
+    } else if args[0] == "find" {
+        print!("{}", std::fs::read_to_string(root.join("envelope.json")).unwrap());
     }
 }
-"#,
+"##,
     );
-    let binary = dir
-        .path()
-        .join(format!("fake-lifecycle{}", std::env::consts::EXE_SUFFIX));
+    let binary = dir.join(format!("fake-lifecycle{}", std::env::consts::EXE_SUFFIX));
     let compiled = Command::new("rustc")
         .arg(&source)
         .arg("-o")
@@ -261,6 +263,13 @@ fn main() {
         .await
         .unwrap();
     assert!(compiled.success());
+    binary
+}
+
+#[tokio::test]
+async fn lifecycle_hook_injects_endpoints_and_always_tears_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = fake_lifecycle(dir.path()).await;
     let base = service().await;
     write(
         dir.path(),
@@ -295,6 +304,67 @@ fn main() {
 
     let refused = smokey(&["run", path.to_str().unwrap(), "--clean"]).await;
     assert_eq!(refused.status.code(), Some(2), "--clean without teardown");
+}
+
+#[tokio::test]
+async fn public_lifecycle_checks_offline_and_runs_configured_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = fake_lifecycle(dir.path()).await;
+    let base = service().await;
+    let public = suite("unused").replace(
+        "    endpoints: { api: \"unused\" }",
+        &format!("    lifecycle:\n      command: '{}'\n      up: [start]\n      discover: [find, '{{project}}']\n      down: [stop]\n      endpoints: {{ api: backend }}\n      teardown: true\n      clean: true", binary.display()),
+    );
+    write(
+        dir.path(),
+        "envelope.json",
+        &serde_json::json!({
+            "schema": "stack.v1", "outcome": "ok", "data": {"endpoints": {"backend": base}}
+        })
+        .to_string(),
+    );
+    let path = write(dir.path(), "public.yaml", &public);
+    let path = path.to_str().unwrap();
+    let checked = smokey(&["check", path]).await;
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    assert!(!dir.path().join("calls").exists());
+    let run = smokey(&[
+        "run",
+        path,
+        "--lifecycle",
+        "--tag",
+        "smoke",
+        "--format",
+        "summary",
+    ])
+    .await;
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&run.stdout).unwrap(),
+        serde_json::json!({"passed":["ready"]})
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("calls"))
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["start", "find e2e-stack", "stop --clean"]
+    );
+
+    for invalid in [
+        public.replace("    lifecycle:", "    fstop: { pack: . }\n    lifecycle:"),
+        public.replace("teardown: true", "teardown: false"),
+        public.replace("      down: [stop]\n", ""),
+    ] {
+        let path = write(dir.path(), "invalid.yaml", &invalid);
+        assert_eq!(
+            smokey(&["check", path.to_str().unwrap()])
+                .await
+                .status
+                .code(),
+            Some(2)
+        );
+    }
 }
 
 #[tokio::test]

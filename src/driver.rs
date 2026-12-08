@@ -165,6 +165,68 @@ pub struct FstopConfig {
     pub binary: Option<String>,
 }
 
+/// Configured executable and argument lists for a profile's lifecycle hook.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LifecycleConfig {
+    pub command: String,
+    pub up: Vec<String>,
+    pub discover: Option<Vec<String>>,
+    pub down: Option<Vec<String>>,
+    #[serde(default)]
+    pub endpoints: BTreeMap<String, String>,
+    #[serde(default)]
+    pub teardown: bool,
+    #[serde(default)]
+    pub clean: bool,
+    /// Only legacy profiles use pack-relative execution and component variables.
+    #[serde(skip)]
+    pub legacy: Option<FstopConfig>,
+}
+
+impl LifecycleConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.command.trim().is_empty() {
+            return Err("lifecycle.command is empty".into());
+        }
+        if self.clean && !self.teardown {
+            return Err("lifecycle.clean requires teardown".into());
+        }
+        if self.teardown && self.down.is_none() {
+            return Err("lifecycle.teardown requires down arguments".into());
+        }
+        Ok(())
+    }
+}
+
+impl From<FstopConfig> for LifecycleConfig {
+    fn from(cfg: FstopConfig) -> Self {
+        let mut up = ["dev", "--up-only", "--pack", ".", "--json"]
+            .map(String::from)
+            .to_vec();
+        if let Some(scenario) = &cfg.scenario {
+            up.extend(["--scenario".into(), scenario.clone()]);
+        }
+        for (slot, alias) in &cfg.slot {
+            up.extend(["--slot".into(), format!("{slot}={alias}")]);
+        }
+        Self {
+            command: cfg.binary.clone().unwrap_or_else(|| "fstop".into()),
+            up,
+            discover: Some(
+                ["env", "resources", "{project}", "--json"]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+            down: Some(["down", "--pack", "."].map(String::from).to_vec()),
+            endpoints: cfg.endpoints.clone(),
+            teardown: cfg.teardown,
+            clean: cfg.clean,
+            legacy: Some(cfg),
+        }
+    }
+}
+
 /// Discovered FSTOP loopback endpoints mapped into Smokey profile variables.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FstopEndpoints {
@@ -177,6 +239,6 @@ pub struct FstopEndpoints {
 /// FSTOP lifecycle seam implemented by `drivers::fstop`.
 #[async_trait]
 pub trait FstopLifecycle: Send + Sync {
-    async fn bring_up(&self, cfg: &FstopConfig) -> Result<FstopEndpoints, SmokeyError>;
-    async fn tear_down(&self, project: &str, cfg: &FstopConfig) -> Result<(), SmokeyError>;
+    async fn bring_up(&self, cfg: &LifecycleConfig) -> Result<FstopEndpoints, SmokeyError>;
+    async fn tear_down(&self, project: &str, cfg: &LifecycleConfig) -> Result<(), SmokeyError>;
 }
