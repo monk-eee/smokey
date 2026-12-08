@@ -98,6 +98,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       SBOM: dist/smokey-${{ needs.metadata.outputs.version }}-cargo.spdx.json
+      VERSION: ${{ needs.metadata.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -114,11 +115,15 @@ jobs:
           output-file: ${{ env.SBOM }}
           upload-artifact: false
           upload-release-assets: false
-      - name: Verify the SBOM and checksum all seven assets
+      - name: Verify the SBOM and checksum the archives and SBOM
         run: |
           jq -e '.spdxVersion == "SPDX-2.3"' "$SBOM"
           python3 packaging/release.py checksums --dist dist
           test "$(wc -l < dist/SHA256SUMS)" -eq 7
+      - name: Generate and checksum the Homebrew formula
+        run: |
+          python3 packaging/homebrew.py --version "$VERSION" --repo "$GITHUB_REPOSITORY" --checksums dist/SHA256SUMS --output dist/smokey.rb
+          (cd dist && sha256sum smokey.rb >> SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-bundle
@@ -155,9 +160,14 @@ jobs:
         with:
           subject-path: dist/*
           create-storage-record: false
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
-        with:
-          platforms: arm64
+      - name: Stage the verified Linux release binaries for BuildKit
+        shell: bash
+        run: |
+          for pair in amd64:x86_64 arm64:aarch64; do
+            dest="prebuilt/linux/${pair%:*}"
+            mkdir -p "$dest"
+            tar -xzf "dist/smokey-${VERSION}-${pair#*:}-unknown-linux-gnu.tar.gz" -C "$dest" smokey
+          done
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
@@ -168,6 +178,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
           context: .
+          target: prebuilt
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ env.IMAGE }}:${{ env.VERSION }}
@@ -180,7 +191,7 @@ jobs:
           subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: true
           create-storage-record: false
-      - name: Publish archives, checksums and SBOM with curated and generated notes
+      - name: Publish archives, checksums, SBOM and formula with release notes
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
