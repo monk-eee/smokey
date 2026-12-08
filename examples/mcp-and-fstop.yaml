@@ -1,0 +1,23 @@
+apiVersion: smokey.dev/v1
+kind: Suite
+name: mcp-and-fstop
+profiles:
+  local:
+    vars:
+      base_url: http://127.0.0.1:8080
+  fstop:
+    fstop:
+      pack: ./fstop/pack.yaml
+      component: mcp
+      endpoint_var: base_url
+      teardown: true
+scenarios:
+  - id: list-tools
+    steps:
+      - id: tools
+        protocol: mcp
+        transport: streamable-http
+        endpoint: "{{ vars.base_url }}/mcp"
+        method: tools/list
+        expect:
+          jsonrpc: result

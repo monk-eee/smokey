@@ -1,0 +1,37 @@
+name: Install and run Smokey
+description: Install a SHA-256 verified native Smokey release and optionally execute a suite.
+inputs:
+  version:
+    description: Pinned release tag or version, for example v0.1.0.
+    required: true
+  suite:
+    description: Path to the suite. Leave empty for install only.
+    required: false
+    default: ''
+  profile:
+    description: Suite profile to run.
+    required: false
+    default: local
+  junitPath:
+    description: Path for JUnit output when running a suite.
+    required: false
+    default: smokey.junit.xml
+runs:
+  using: composite
+  steps:
+    - name: Install verified Smokey release
+      shell: bash
+      env:
+        SMOKEY_VERSION: ${{ inputs.version }}
+      run: |
+        interpreter=python3
+        if [[ "$RUNNER_OS" == Windows ]]; then interpreter=python; fi
+        "$interpreter" -I "$GITHUB_ACTION_PATH/packaging/install.py" "$SMOKEY_VERSION" --temp-dir "$RUNNER_TEMP" >> "$GITHUB_PATH"
+    - name: Run Smokey suite
+      if: inputs.suite != ''
+      shell: bash
+      env:
+        SUITE: ${{ inputs.suite }}
+        PROFILE: ${{ inputs.profile }}
+        JUNIT: ${{ inputs.junitPath }}
+      run: smokey run --ci github --profile "$PROFILE" --junit "$JUNIT" -- "$SUITE"
