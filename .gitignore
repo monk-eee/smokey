@@ -1,0 +1,10 @@
+/target/
+/dist/
+/release-bin/
+/coverage.lcov
+/.cargo/config.toml
+__pycache__/
+*.pyc
+/.env
+/smokey.local.yaml
+/smokey.local.yml

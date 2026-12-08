@@ -1,0 +1,20 @@
+{
+  "base": "main",
+  "soft_lines": 1000,
+  "hard_lines": 2000,
+  "large_file_growth_lines": 150,
+  "min_free_gb": 25,
+  "adr_dir": "docs/adr.d",
+  "extra_checks": [
+    {
+      "name": "public-docs",
+      "when_exists": "scripts/audit-docs.py",
+      "command": ["python", "scripts/audit-docs.py"]
+    },
+    {
+      "name": "module-structure-and-line-caps",
+      "when_exists": "scripts/audit-structure.py",
+      "command": ["python", "scripts/audit-structure.py"]
+    }
+  ]
+}

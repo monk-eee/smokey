@@ -1,0 +1,21 @@
+repos:
+  - repo: local
+    hooks:
+      - id: public-docs
+        name: Audit public docs and ADR index
+        entry: python scripts/audit-docs.py
+        language: python
+        pass_filenames: false
+        files: ^(.*\.md|scripts/(audit-docs|test_audit_docs)\.py)$
+      - id: audit-script-tests
+        name: Test repository audit scripts
+        entry: python -m unittest discover -s scripts -p "test_*.py"
+        language: python
+        pass_filenames: false
+        files: ^scripts/.*\.py$
+      - id: structure-audit
+        name: Audit module boundaries and unsafe_code=forbid
+        entry: python scripts/audit-structure.py
+        language: python
+        pass_filenames: false
+        files: ^(Cargo\.toml|src/.*\.rs|scripts/audit-structure\.py)$
