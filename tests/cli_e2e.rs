@@ -298,6 +298,72 @@ fn main() {
 }
 
 #[tokio::test]
+async fn lint_reports_findings_offline_and_denies_warnings_on_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let clean = r#"apiVersion: smokey.dev/v1
+kind: Suite
+name: lint-clean
+profiles:
+  local:
+    endpoints: { api: "http://127.0.0.1:9" }
+scenarios:
+  - id: ready
+    http: { endpoint: api, path: /health/ready }
+    expect: { status: 200, max_latency_ms: 2000, json_equals: { "$.status": ready } }
+"#;
+    let clean = write(dir.path(), "clean.yaml", clean);
+    let out = smokey(&["lint", clean.to_str().unwrap(), "--deny-warnings"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout).trim(), "No lint findings.");
+
+    let hardcoded = "hardcoded-lint-credential-9f3a";
+    let weak = suite("http://127.0.0.1:9")
+        .replace("Bearer {{ secrets.token }}", &format!("Bearer {hardcoded}"));
+    assert!(weak.contains(hardcoded));
+    let weak = write(dir.path(), "weak.yaml", &weak);
+    let weak = weak.to_str().unwrap();
+
+    let default = smokey(&["lint", weak]).await;
+    assert_eq!(default.status.code(), Some(0), "{}", text(&default.stderr));
+    let stdout = text(&default.stdout);
+    assert!(stdout.contains("[SMK001] warning"), "{stdout}");
+    assert!(stdout.contains("[SMK002] warning"), "{stdout}");
+
+    let denied = smokey(&["lint", weak, "--deny-warnings", "--ci", "ado"]).await;
+    assert_eq!(denied.status.code(), Some(1));
+    assert!(text(&denied.stdout).contains("##vso[task.logissue type=warning;"));
+
+    let json = smokey(&["lint", weak, "--json", "--ci", "github"]).await;
+    assert_eq!(json.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(report["schema"], "smokey.lint.v1");
+    assert_eq!(report["suite"], "cli-e2e");
+    let codes: Vec<&str> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert!(
+        codes.contains(&"SMK001") && codes.contains(&"SMK002"),
+        "{codes:?}"
+    );
+    assert!(text(&json.stderr).contains("::warning file="));
+
+    for out in [&default, &denied, &json] {
+        for channel in [&out.stdout, &out.stderr] {
+            assert!(
+                !text(channel).contains(hardcoded),
+                "lint leaked the credential"
+            );
+        }
+    }
+
+    let missing = smokey(&["lint", dir.path().join("nope.yaml").to_str().unwrap()]).await;
+    assert_eq!(missing.status.code(), Some(2));
+}
+
+#[tokio::test]
 async fn doctor_reports_readiness() {
     let out = smokey(&["doctor"]).await;
     assert!(out.status.success(), "{}", text(&out.stderr));

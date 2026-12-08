@@ -30,6 +30,7 @@
 - **DRY, but YAML is not a programming language.** Reuse flat widgets, expand matrices, and chain steps by extracting values. There are no `if`/`else` branches, no general-purpose loops, and no scripting. Async work uses a bounded `poll:`, and transient failures use an explicit `retries:` policy.
 - **Isolated, deterministic, and explainable.** Scenarios share no state, `--shuffle` exposes hidden ordering dependencies, timeouts are explicit, and every failure reports `check`/`expected`/`observed` with secrets redacted.
 - **Discoverable and targetable.** `smokey list --suite smokey/suite.yaml --json` describes every expanded scenario offline. `smokey run --scenario <id>` or `--tag <tag>` runs exactly the selected scenarios, and a selection that matches nothing fails.
+- **Lints weak suites before they run.** `smokey lint <suite> [--json] [--deny-warnings]` flags status-only checks, hardcoded credentials, and unused declarations offline, without reading secrets; `--deny-warnings` exits `1` on any warning so CI can enforce it.
 - **Works with any environment orchestrator, or none.** An optional lifecycle hook can call your orchestrator's CLI to bring a stack up, discover its endpoints, run the suite, and tear it down. Smokey can also run inside an orchestrator as a container that emits a `{"passed":[...]}` summary.
 - **CI-native in GitHub Actions and Azure Pipelines.** Smokey emits JUnit XML, Azure Pipelines `##vso[task.logissue]` errors, GitHub Actions annotations, and proof receipts, and redacts secrets in every one of them.
 
