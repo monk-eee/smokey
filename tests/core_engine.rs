@@ -17,7 +17,7 @@ use smokey::core::{
     run_suite, run_suite_with, sha256_hex, validate_all_profiles,
 };
 use smokey::{
-    HttpAuth, HttpBody, HttpMethod, McpTransport, SmokeyError, StepDriver, StepRequest,
+    HttpAuth, HttpBody, HttpMethod, McpRequest, McpTransport, SmokeyError, StepDriver, StepRequest,
     StepResponse,
 };
 
@@ -844,6 +844,81 @@ async fn multi_endpoint_profiles_resolve_named_and_injected_endpoints() {
     let profile = resolve_profile(&suite, "local", &lookup).expect("profile");
     let err = expand_suite(&suite, &profile).expect_err("unknown endpoint");
     assert!(err.to_string().contains("unknown endpoint 'mpc'"), "{err}");
+}
+
+const TEMPLATED_PATHS: &str = r#"
+apiVersion: smokey.dev/v1
+kind: Suite
+name: templated-paths
+profiles:
+  local:
+    endpoints:
+      api: "http://127.0.0.1:8080"
+      mcp: "http://127.0.0.1:8090"
+      based: "https://example.invalid/api"
+      slashed: "http://127.0.0.1:8081/"
+    fixtures: { item: foo }
+widgets:
+  get-item:
+    params: { api_path: null }
+    http: { endpoint: api, path: "{{ api_path }}" }
+scenarios:
+  - id: direct
+    matrix: { api_prefix: [/items, /v2/items] }
+    http: { endpoint: api, path: "{{ matrix.api_prefix }}/{{ fixture.item }}" }
+  - id: widget
+    matrix: { api_prefix: [/items, /v2/items] }
+    use: get-item
+    with: { api_path: "{{ matrix.api_prefix }}/{{ fixture.item }}" }
+  - id: mcp
+    matrix: { mcp_path: [/v2/mcp] }
+    mcp: { endpoint: mcp, path: "{{ matrix.mcp_path }}", method: tools/list }
+  - id: base-path
+    matrix: { p: [/mcp] }
+    http: { endpoint: based, path: "{{ matrix.p }}" }
+  - id: empty
+    matrix: { p: [""] }
+    steps:
+      - id: bare
+        http: { endpoint: api, path: "{{ matrix.p }}" }
+      - id: trailing
+        http: { endpoint: slashed, path: "{{ matrix.p }}" }
+  - id: literal
+    http: { endpoint: api, path: /health }
+"#;
+
+#[tokio::test]
+async fn templated_paths_join_endpoints_after_interpolation_without_double_slashes() {
+    let expanded = expanded(TEMPLATED_PATHS);
+    let driver = MockDriver::new(|_, _| Ok(http_json(200, json!({"result": {}}))));
+    let report = run_suite(&expanded, &driver, &Redactor::default()).await;
+    assert!(report.passed(), "{report:?}");
+    let targets: Vec<String> = driver
+        .requests()
+        .iter()
+        .map(|request| match request {
+            StepRequest::Http(http) => http.url.clone(),
+            StepRequest::Mcp(McpRequest {
+                transport: McpTransport::StreamableHttp { endpoint, .. },
+                ..
+            }) => endpoint.clone(),
+            other => panic!("unexpected request {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            "http://127.0.0.1:8080/items/foo",
+            "http://127.0.0.1:8080/v2/items/foo",
+            "http://127.0.0.1:8080/items/foo",
+            "http://127.0.0.1:8080/v2/items/foo",
+            "http://127.0.0.1:8090/v2/mcp",
+            "https://example.invalid/api/mcp",
+            "http://127.0.0.1:8080",
+            "http://127.0.0.1:8081/",
+            "http://127.0.0.1:8080/health",
+        ]
+    );
 }
 
 #[test]

@@ -353,8 +353,8 @@ fn resolve_step(
     match &mut action {
         Action::Http(http) => {
             if let Some(name) = http.endpoint.take() {
-                let base = endpoint_url(profile, &name)?;
-                http.url = Some(join_url(base, http.path.take().as_deref()));
+                let (url, path) = bind_path(endpoint_url(profile, &name)?, http.path.take());
+                (http.url, http.path) = (Some(url), path);
             }
             for (name, value) in &profile.headers {
                 if !http
@@ -368,9 +368,10 @@ fn resolve_step(
         }
         Action::Mcp(mcp) => {
             if let Some(name) = mcp.endpoint.take() {
-                let base = endpoint_url(profile, &name)?;
+                let (endpoint, path) = bind_path(endpoint_url(profile, &name)?, mcp.path.take());
+                mcp.path = path;
                 mcp.transport = Some(McpTransport::StreamableHttp {
-                    endpoint: join_url(base, mcp.path.take().as_deref()),
+                    endpoint,
                     headers: BTreeMap::new(),
                     protocol_version: None,
                 });
@@ -403,8 +404,17 @@ fn endpoint_url<'a>(profile: &'a ResolvedProfile, name: &str) -> Result<&'a str,
         })
 }
 
+/// Joins a literal `path` onto `base` now. A templated path stays pending until the step is
+/// rendered, so a placeholder that interpolates to `/v2/...` cannot produce a `//` separator.
+fn bind_path(base: &str, path: Option<String>) -> (String, Option<String>) {
+    match path {
+        Some(path) if path.contains("{{") => (base.to_string(), Some(path)),
+        path => (join_url(base, path.as_deref()), None),
+    }
+}
+
 /// Joins a base URL and optional path with exactly one `/` between them.
-fn join_url(base: &str, path: Option<&str>) -> String {
+pub(super) fn join_url(base: &str, path: Option<&str>) -> String {
     match path.filter(|path| !path.is_empty()) {
         Some(path) => format!(
             "{}/{}",
