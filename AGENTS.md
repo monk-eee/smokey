@@ -6,6 +6,18 @@
 
 Start with the [specification](docs/specs/smokey.md) and [ADR index](docs/adr.d/README.md). Smokey is a single modular Rust crate ([ADR-0002](docs/adr.d/0002-single-crate-modular-architecture.md)): core schema, expansion, assertions, redaction, and reporters in [src/core/](src/core), protocol/lifecycle drivers in [src/drivers/](src/drivers), shared traits/errors in [src/driver.rs](src/driver.rs) and [src/error.rs](src/error.rs), and the CLI/library entry points in [src/main.rs](src/main.rs) and [src/lib.rs](src/lib.rs). Treat behavior marked `Proposed` in an ADR as a target, never as an implemented feature or passing test.
 
+## Shipped CLI (`v0.1.0`)
+
+`v0.1.0` is released ([install and verify](README.md#install-and-ci-v010), [CI recipes](docs/integrations.md)). Its CLI surface is a public contract; change it only with an ADR or a spec update and an end-to-end test.
+
+| Command | Contract |
+| --- | --- |
+| `smokey check <suite> [--profile P]` | Parse and validate the suite and every profile offline; execute nothing. |
+| `smokey list <suite> [--profile P] [--json]` | Describe every expanded scenario offline (`smokey.list.v1`). |
+| `smokey lint <suite> [--json] [--ci MODE] [--deny-warnings]` | Flag weak assertions, hardcoded credentials, and unused declarations offline without reading secrets (`smokey.lint.v1`). |
+| `smokey run <suite> --profile P [...]` | Execute scenarios with `--tag`/`--scenario` selection, `--shuffle`/`--seed`, `--junit`, `--proof` (`smokey.proof.v1`), `--ci auto\|none\|ado\|github`, and optional lifecycle bring-up/teardown. Exits `0` on pass, `1` on any failure, `2` on usage, validation, or environment errors. |
+| `smokey doctor` | Check local runtime readiness. |
+
 ## Before writing
 
 - Search the workspace for existing types, traits, parsers, and error models before adding new ones. Extend the existing boundary rather than creating a parallel one.
@@ -37,12 +49,24 @@ Start with the [specification](docs/specs/smokey.md) and [ADR index](docs/adr.d/
 | What changes | Required evidence |
 | --- | --- |
 | Bug | Write a regression test first; verify it fails before the fix and passes after. |
-| Core schema / widget / matrix / redaction / reporter | Deterministic unit tests in `smokey-core` covering valid inputs, edge cases, redaction guarantees, and clear validation errors. |
+| Core schema / widget / matrix / redaction / reporter | Deterministic unit tests in `src/core/` covering valid inputs, edge cases, redaction guarantees, and clear validation errors. |
 | HTTP driver | Integration tests against an ephemeral local loopback HTTP server covering status, headers, JSON, timeouts, and error paths. |
 | MCP driver | Integration tests against a local loopback mock MCP server (Streamable HTTP + SSE) and local stdio process covering `initialize`, session headers, `tools/list`, and `tools/call`. |
 | Exec driver | Subprocess tests using portable commands covering exit codes, stdout/stderr capture, env passing, and timeouts. |
 | Environment lifecycle adapter | Offline unit and fake-CLI tests covering external orchestrator bring-up, lifecycle envelope and endpoint-discovery parsing, readiness/teardown flow, and redacted error propagation. |
 | CLI command or flag | End-to-end tests driving the compiled `smokey` binary and asserting exit code and structured output. |
+
+### Permanent consistency and proof suites
+
+These suites guard `v0.1.0` guarantees. Extend them when you change what they cover; never weaken, skip, or delete them to make a change pass.
+
+| Suite | Guarantee |
+| --- | --- |
+| [tests/schema_consistency.rs](tests/schema_consistency.rs) | Every `examples/` suite, every `apiVersion: smokey.dev/v1` YAML block in `README.md` and `docs/specs/smokey.md`, and every built-in widget parses and validates through `parse_suite()` and `validate_all_profiles()`. |
+| [tests/fault_detection.rs](tests/fault_detection.rs) | Six injected real-world defects are each caught by the real HTTP driver and runner, diagnosed, and recorded in a redacted `smokey.proof.v1` receipt. |
+| [tests/suite_composition.rs](tests/suite_composition.rs) | Static `include:` composition and the built-in widget library behave as specified in ADR-0007. |
+| [tests/suite_lint.rs](tests/suite_lint.rs) | `smokey lint` findings, severities, and console/JSON/CI renderings stay stable. |
+| [tests/cli_e2e.rs](tests/cli_e2e.rs) | The compiled binary's commands, flags, exit codes, and structured output against a loopback service. |
 
 ## CI and completion
 
