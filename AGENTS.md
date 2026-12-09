@@ -6,12 +6,13 @@
 
 Start with the [specification](docs/specs/smokey.md) and [ADR index](docs/adr.d/README.md). Smokey is a single modular Rust crate ([ADR-0002](docs/adr.d/0002-single-crate-modular-architecture.md)): core schema, expansion, assertions, redaction, and reporters in [src/core/](src/core), protocol/lifecycle drivers in [src/drivers/](src/drivers), shared traits/errors in [src/driver.rs](src/driver.rs) and [src/error.rs](src/error.rs), and the CLI/library entry points in [src/main.rs](src/main.rs) and [src/lib.rs](src/lib.rs). Treat behavior marked `Proposed` in an ADR as a target, never as an implemented feature or passing test.
 
-## Shipped CLI (`v0.1.0`)
+## Shipped CLI (`v0.1.1`)
 
-`v0.1.0` is released ([install and verify](README.md#install-and-ci-v010), [CI recipes](docs/integrations.md)). Its CLI surface is a public contract; change it only with an ADR or a spec update and an end-to-end test.
+`v0.1.1` is the active release line ([install and verify](README.md#install-and-ci-v011), [CI recipes](docs/integrations.md)). Its CLI surface is a public contract; change it only with an ADR or a spec update and an end-to-end test.
 
 | Command | Contract |
 | --- | --- |
+| `smokey init [dir] [--mcp] [--force]` | Scaffold a starter `smokey/suite.yaml` (optionally with an MCP check); never overwrites existing files without `--force`. |
 | `smokey check <suite> [--profile P]` | Parse and validate the suite and every profile offline; execute nothing. |
 | `smokey list <suite> [--profile P] [--json]` | Describe every expanded scenario offline (`smokey.list.v1`). |
 | `smokey lint <suite> [--json] [--ci MODE] [--deny-warnings]` | Flag weak assertions, hardcoded credentials, and unused declarations offline without reading secrets (`smokey.lint.v1`). |
@@ -58,7 +59,7 @@ Start with the [specification](docs/specs/smokey.md) and [ADR index](docs/adr.d/
 
 ### Permanent consistency and proof suites
 
-These suites guard `v0.1.0` guarantees. Extend them when you change what they cover; never weaken, skip, or delete them to make a change pass.
+These suites guard `v0.1.x` guarantees. Extend them when you change what they cover; never weaken, skip, or delete them to make a change pass.
 
 | Suite | Guarantee |
 | --- | --- |

@@ -12,7 +12,7 @@
 
 **The environment orchestrator owns the stack; Smokey owns the verification.** Smokey is a standalone, single-binary Rust testing tool for **smoke tests**, **multi-step scenario tests**, and **verifiable proof receipts** across one or more endpoints. Write one declarative YAML suite and run it on your laptop, in Docker/Compose or ephemeral stacks, and in CI (GitHub Actions and Azure Pipelines) against `local`, `staging`, and `production`, with no separate CI scripts to maintain.
 
-[Install & CI](#install-and-ci-v010) | [CI integrations](docs/integrations.md) | [Specification](docs/specs/smokey.md) | [Architecture decisions](docs/adr.d/README.md) | [Onboarding](ONBOARDING.md) | [Contributing](CONTRIBUTING.md)
+[Install & CI](#install-and-ci-v011) | [CI integrations](docs/integrations.md) | [Specification](docs/specs/smokey.md) | [Architecture decisions](docs/adr.d/README.md) | [Onboarding](ONBOARDING.md) | [Contributing](CONTRIBUTING.md)
 
 ## What Smokey verifies
 
@@ -115,18 +115,18 @@ scenarios:
           json_contains: { "$.result.content": "{{ steps.submit.order_id }}" }
 ```
 
-Run it with `smokey run smokey/suite.yaml --profile staging --junit results.xml --proof proof.json`.
+Run it with `smokey run smokey/suite.yaml --profile staging --junit results.xml --proof proof.json`, or scaffold a new starter suite in any repository with `smokey init`.
 
-## Install and CI (`v0.1.0`)
+## Install and CI (`v0.1.1`)
 
-Versioned packages are published from tagged releases (currently [`v0.1.0`](https://github.com/monk-eee/smokey/releases/tag/v0.1.0)). No `latest` container tag is published; pin a version.
+Versioned packages are published from tagged releases (currently [`v0.1.1`](https://github.com/monk-eee/smokey/releases/tag/v0.1.1)). No `latest` container tag is published; pin a version.
 
 | Channel | Artifact or entry point | Platforms & verification |
 | --- | --- | --- |
-| **Container image (GHCR)** | [`ghcr.io/monk-eee/smokey:0.1.0`](https://github.com/monk-eee/smokey/pkgs/container/smokey) | Multi-arch (`linux/amd64`, `linux/arm64`) distroless, non-root Azure Linux 3.0 image with BuildKit SBOM, provenance, and signed GitHub build provenance |
-| **Standalone release archives** | [GitHub Releases (`v0.1.0`)](https://github.com/monk-eee/smokey/releases/tag/v0.1.0) | 6 native targets: Linux (`x86_64`, `aarch64` `unknown-linux-gnu`), macOS (`x86_64`, `aarch64` `apple-darwin`), Windows (`x86_64`, `aarch64` `pc-windows-msvc`), plus `SHA256SUMS`, Cargo SPDX 2.3 SBOM (`smokey-0.1.0-cargo.spdx.json`), and signed build provenance |
+| **Container image (GHCR)** | [`ghcr.io/monk-eee/smokey:0.1.1`](https://github.com/monk-eee/smokey/pkgs/container/smokey) | Multi-arch (`linux/amd64`, `linux/arm64`) distroless, non-root Azure Linux 3.0 image with BuildKit SBOM, provenance, and signed GitHub build provenance |
+| **Standalone release archives** | [GitHub Releases (`v0.1.1`)](https://github.com/monk-eee/smokey/releases/tag/v0.1.1) | 6 native targets: Linux (`x86_64`, `aarch64` `unknown-linux-gnu`), macOS (`x86_64`, `aarch64` `apple-darwin`), Windows (`x86_64`, `aarch64` `pc-windows-msvc`), plus `smokey.rb` Homebrew formula, `SHA256SUMS`, Cargo SPDX 2.3 SBOM (`smokey-0.1.1-cargo.spdx.json`), and signed build provenance |
 | **`cargo-binstall`** | `cargo binstall --git https://github.com/monk-eee/smokey smokey` | Installs the matching release archive via `[package.metadata.binstall]` in [Cargo.toml](Cargo.toml) without compiling from source |
-| **GitHub Actions** | `uses: monk-eee/smokey@v0.1.0` ([action.yml](action.yml)) | Downloads the pinned release, enforces `SHA256SUMS`, adds `smokey` to `PATH`, and optionally runs a suite with JUnit output (Linux, macOS, Windows) |
+| **GitHub Actions** | `uses: monk-eee/smokey@v0.1.1` ([action.yml](action.yml)) | Downloads the pinned release, enforces `SHA256SUMS`, adds `smokey` to `PATH`, and optionally runs a suite with JUnit output (Linux, macOS, Windows) |
 | **Azure Pipelines** | [templates/ado/smokey.yml](templates/ado/smokey.yml) | Steps template that installs the verified release, runs a suite with `--ci ado`, and publishes JUnit results |
 
 Copy-paste recipes for each channel are in [CI integrations](docs/integrations.md).
@@ -135,13 +135,13 @@ Copy-paste recipes for each channel are in [CI integrations](docs/integrations.m
 
 ```sh
 # Verify the multi-arch GHCR container image provenance
-gh attestation verify oci://ghcr.io/monk-eee/smokey:0.1.0 --repo monk-eee/smokey
+gh attestation verify oci://ghcr.io/monk-eee/smokey:0.1.1 --repo monk-eee/smokey
 
 # Download, checksum, and verify a release archive
-gh release download v0.1.0 --repo monk-eee/smokey \
-  --pattern 'smokey-0.1.0-x86_64-unknown-linux-gnu.tar.gz' --pattern SHA256SUMS
+gh release download v0.1.1 --repo monk-eee/smokey \
+  --pattern 'smokey-0.1.1-x86_64-unknown-linux-gnu.tar.gz' --pattern SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify smokey-0.1.0-x86_64-unknown-linux-gnu.tar.gz --repo monk-eee/smokey
+gh attestation verify smokey-0.1.1-x86_64-unknown-linux-gnu.tar.gz --repo monk-eee/smokey
 ```
 
 On macOS, use `shasum -a 256 --check --ignore-missing SHA256SUMS`.
@@ -166,7 +166,7 @@ Smokey ships as a single modular Rust crate (`smokey`, [ADR-0002](docs/adr.d/000
 | [src/drivers/mcp.rs](src/drivers/mcp.rs) | MCP JSON-RPC 2.0 driver (Streamable HTTP + SSE + stdio) |
 | [src/drivers/exec.rs](src/drivers/exec.rs) | CLI command execution driver |
 | [src/drivers/](src/drivers) | Optional environment lifecycle driver (external orchestrator CLI bring-up, endpoint discovery, teardown) |
-| [src/main.rs](src/main.rs) | CLI entry point (`check`, `list`, `run`, `doctor`) and driver/reporter wiring |
+| [src/main.rs](src/main.rs) | CLI entry point (`check`, `list`, `lint`, `run`, `init`, `doctor`) and driver/reporter wiring |
 
 ## CI and release pipelines
 
