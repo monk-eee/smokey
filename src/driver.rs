@@ -227,18 +227,18 @@ impl From<FstopConfig> for LifecycleConfig {
     }
 }
 
-/// Discovered FSTOP loopback endpoints mapped into Smokey profile variables.
+/// Discovered lifecycle loopback endpoints mapped into Smokey profile variables.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FstopEndpoints {
+pub struct LifecycleEndpoints {
     pub project: String,
     pub endpoints: BTreeMap<String, String>,
     #[serde(default)]
     pub seeded: Option<bool>,
 }
 
-/// FSTOP lifecycle seam implemented by `drivers::fstop`.
+/// Environment lifecycle seam implemented by `drivers::lifecycle`.
 #[async_trait]
-pub trait FstopLifecycle: Send + Sync {
-    async fn bring_up(&self, cfg: &LifecycleConfig) -> Result<FstopEndpoints, SmokeyError>;
+pub trait EnvironmentLifecycle: Send + Sync {
+    async fn bring_up(&self, cfg: &LifecycleConfig) -> Result<LifecycleEndpoints, SmokeyError>;
     async fn tear_down(&self, project: &str, cfg: &LifecycleConfig) -> Result<(), SmokeyError>;
 }

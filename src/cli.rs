@@ -18,10 +18,14 @@ use smokey::core::{
 };
 use smokey::driver::LifecycleConfig;
 use smokey::drivers::exec::ExecDriver;
-use smokey::drivers::fstop::{FstopCliAdapter, resolve_endpoint_vars, resolve_named_endpoints};
 use smokey::drivers::http::HttpDriver;
+use smokey::drivers::lifecycle::{
+    LifecycleCliAdapter, resolve_endpoint_vars, resolve_named_endpoints,
+};
 use smokey::drivers::mcp::McpDriver;
-use smokey::{FstopConfig, FstopLifecycle, SmokeyError, StepDriver, StepRequest, StepResponse};
+use smokey::{
+    EnvironmentLifecycle, FstopConfig, SmokeyError, StepDriver, StepRequest, StepResponse,
+};
 
 /// Routes each protocol-tagged request to its driver.
 #[derive(Debug, Default)]
@@ -173,7 +177,7 @@ pub async fn run(args: &RunArgs) -> Result<ExitCode> {
     let Some(cfg) = lifecycle_config(args, profile.lifecycle.take())? else {
         return execute(args, &loaded, &profile, &redactor).await;
     };
-    let adapter = FstopCliAdapter;
+    let adapter = LifecycleCliAdapter;
     let found = adapter
         .bring_up(&cfg)
         .await

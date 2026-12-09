@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HARD_LINE_LIMIT = 2000
 SOFT_WATCH_LINES = 1000
 CORE_IMPORT_DRIVERS_RE = re.compile(r"\b(?:crate|super)::drivers\b")
-SIBLING_DRIVER_IMPORT_RE = re.compile(r"\b(?:crate::drivers|super)::(http|mcp|exec|fstop)\b")
+SIBLING_DRIVER_IMPORT_RE = re.compile(r"\b(?:crate::drivers|super)::(http|mcp|exec|lifecycle)\b")
 
 
 def check_lints(root: Path) -> list[str]:

@@ -42,6 +42,28 @@ class AuditStructureTests(unittest.TestCase):
             (root / "src" / "drivers" / "mcp.rs").write_text("use super::http::HttpDriver;\n", encoding="utf-8")
             self.assertEqual(MODULE.main(["--root", str(root)]), 1)
 
+    def test_rejects_lifecycle_driver_importing_protocol_driver(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._scaffold(root)
+            (root / "src" / "drivers" / "lifecycle.rs").write_text(
+                "use crate::drivers::http::HttpDriver;\n", encoding="utf-8"
+            )
+            self.assertEqual(MODULE.main(["--root", str(root)]), 1)
+
+    def test_rejects_protocol_driver_importing_lifecycle_driver(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._scaffold(root)
+            (root / "src" / "drivers" / "lifecycle.rs").write_text(
+                "use crate::driver::EnvironmentLifecycle;\n", encoding="utf-8"
+            )
+            self.assertEqual(MODULE.main(["--root", str(root)]), 0)
+            (root / "src" / "drivers" / "mcp.rs").write_text(
+                "use super::lifecycle::LifecycleCliAdapter;\n", encoding="utf-8"
+            )
+            self.assertEqual(MODULE.main(["--root", str(root)]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

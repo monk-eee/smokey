@@ -1,4 +1,4 @@
 pub mod exec;
-pub mod fstop;
 pub mod http;
+pub mod lifecycle;
 pub mod mcp;
