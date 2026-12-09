@@ -1,5 +1,9 @@
 # Smokey
 
+<p align="center">
+  <img src="assets/smokey_logo.jpg" alt="Smokey" width="360">
+</p>
+
 **Smokey** runs quick checks against your services to confirm they're up and behaving correctly. You write the checks once in YAML and run the same file on your laptop, against staging, or in your Azure Pipelines build.
 
 ## Quick start
