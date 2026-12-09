@@ -35,6 +35,14 @@ def asset_names(version, target):
             "smokey.exe" if windows else "smokey")
 
 
+def asset_checksum(sums, asset):
+    hashes = [line[:64] for line in sums
+              if re.fullmatch(r"[a-fA-F0-9]{64} [ *]" + re.escape(asset), line)]
+    if len(hashes) != 1:
+        raise ValueError(f"expected exactly one SHA256SUMS entry for {asset}")
+    return hashes[0].lower()
+
+
 def install(version, target, dest_parent, base="https://github.com/monk-eee/smokey/releases/download"):
     version = version_number(version)
     asset, executable = asset_names(version, target)
@@ -43,15 +51,12 @@ def install(version, target, dest_parent, base="https://github.com/monk-eee/smok
         archive = Path(tmp, asset)
         with urllib.request.urlopen(f"{url}/SHA256SUMS", timeout=60) as response:
             sums = response.read().decode("ascii").splitlines()
-        hashes = [line[:64] for line in sums
-                  if re.fullmatch(r"[a-fA-F0-9]{64} [ *]" + re.escape(asset), line)]
-        if len(hashes) != 1:
-            raise ValueError(f"expected exactly one SHA256SUMS entry for {asset}")
+        expected = asset_checksum(sums, asset)
         with urllib.request.urlopen(f"{url}/{asset}", timeout=60) as response, archive.open("wb") as out:
             shutil.copyfileobj(response, out)
         with archive.open("rb") as src:
             digest = hashlib.file_digest(src, "sha256").hexdigest()
-        if digest != hashes[0].lower():
+        if digest != expected:
             raise ValueError(f"SHA-256 mismatch for {asset}")
         binary = Path(tmp, executable)
         if asset.endswith(".zip"):
