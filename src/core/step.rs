@@ -7,7 +7,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use super::assert::{AssertionFailure, AssertionResult, evaluate_all, extract};
-use super::expand::{ResolvedStep, Scope, interpolate_as};
+use super::expand::{ResolvedStep, Scope, interpolate_as, join_url};
 use super::hash::sha256_hex;
 use super::redact::{REDACTED, Redactor};
 use super::report::{AttemptTrace, FailureContext, Outcome, StepReport};
@@ -269,7 +269,10 @@ fn render(
     let request = match action {
         Action::Http(http) => StepRequest::Http(HttpRequest {
             method: http.method,
-            url: http.url.ok_or_else(|| missing("url"))?,
+            url: join_url(
+                &http.url.ok_or_else(|| missing("url"))?,
+                http.path.as_deref(),
+            ),
             headers: http.headers,
             query: http.query,
             body: http
@@ -281,7 +284,18 @@ fn render(
             follow_redirects: http.follow_redirects.unwrap_or(true),
         }),
         Action::Mcp(mcp) => StepRequest::Mcp(McpRequest {
-            transport: mcp.transport.ok_or_else(|| missing("transport"))?,
+            transport: match mcp.transport.ok_or_else(|| missing("transport"))? {
+                McpTransport::StreamableHttp {
+                    endpoint,
+                    headers,
+                    protocol_version,
+                } => McpTransport::StreamableHttp {
+                    endpoint: join_url(&endpoint, mcp.path.as_deref()),
+                    headers,
+                    protocol_version,
+                },
+                stdio => stdio,
+            },
             method: mcp.method,
             tool: mcp.tool,
             params: mcp.params,
