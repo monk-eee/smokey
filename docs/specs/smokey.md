@@ -54,36 +54,36 @@ Needs beyond this line belong in the service's own test code or in the environme
 
 ## 3. Suite schema (`smokey.dev/v1`)
 
-`src/core/schema.rs` implements this section, and every struct rejects unknown keys (`deny_unknown_fields`). Fields marked **Proposed** are part of the target contract but not yet in `schema.rs`; the named track adds them under exactly these names ([ADR-0003](../adr.d/0003-yaml-suites-widgets-matrices-and-chains.md)).
+`src/core/schema.rs` implements this section, and every struct rejects unknown keys (`deny_unknown_fields`, [ADR-0003](../adr.d/0003-yaml-suites-widgets-matrices-and-chains.md)).
 
-| Location | Implemented in `schema.rs` | Proposed (Track) |
-| --- | --- | --- |
-| Suite | `apiVersion`, `kind`, `name`, `description`, `include`, `defaults`, `profiles`, `widgets`, `scenarios` | `require_vars`, `setup`, `teardown` (F2) |
-| `defaults` | `timeout_ms`, `retries`, `headers`, `vars` | — |
-| Profile | `vars`, `secrets`, `timeout_ms`, `retries`, `endpoints`, `fixtures`, `run_setup`, `lifecycle` | — |
-| Widget | `description`, `params`, one step body | widgets may not `use:` other widgets (F2) |
-| Scenario | `id`, `description`, `tags`, `matrix`, `steps` *or* one inline step, `finally` | — |
-| Step | `id`, exactly one of `use` (+ `with`) / `http` / `mcp` / `exec`, `expect`, `extract`, `retries`, `timeout_ms` | `poll` (F2) |
-| `http:` | `method`, `url`, `headers`, `query`, `body`, `json`, `auth`, `follow_redirects` | `endpoint`, `path` (F2) |
-| `mcp:` | `method`, `tool`, `params`, `session_id`, tagged-map `transport` | flat `transport: streamable-http` + `endpoint` / `path` / `url`, or `transport: stdio` + `command` / `args` / `cwd` / `env` (F2) |
-| `exec:` | `command`, `args`, `cwd`, `env`, `stdin` | — |
-| Interpolation | `{{ vars.* }}`, `{{ secrets.* }}`, `{{ matrix.* }}`, `{{ steps.<id>.<var> }}`, bare widget params | `{{ endpoints.<name> }}`, `{{ fixture.<name> }}` (F2) |
+| Location | Fields implemented in `schema.rs` |
+| --- | --- |
+| Suite | `apiVersion`, `kind`, `name`, `description`, `include`, `defaults`, `require_vars`, `setup`, `teardown`, `profiles`, `widgets`, `scenarios` |
+| `defaults` | `timeout_ms`, `retries`, `headers`, `vars` |
+| Profile | `vars`, `secrets`, `timeout_ms`, `retries`, `endpoints`, `fixtures`, `run_setup`, `lifecycle` |
+| Widget | `description`, `params`, one step body (widgets may not `use:` other widgets) |
+| Scenario | `id`, `description`, `tags`, `matrix`, `steps` *or* one inline step, `finally` |
+| Step | `id`, exactly one of `use` (+ `with`) / `http` / `mcp` / `exec`, `expect`, `extract`, `retries`, `poll`, `timeout_ms` |
+| `http:` | `method`, `endpoint`, `path`, `url`, `headers`, `query`, `body`, `json`, `auth`, `follow_redirects` |
+| `mcp:` | `endpoint`, `path`, tagged-map `transport` (`streamable-http` or `stdio`), `method`, `tool`, `params`, `session_id` |
+| `exec:` | `command`, `args`, `cwd`, `env`, `stdin` |
+| Interpolation | `{{ vars.* }}`, `{{ secrets.* }}`, `{{ endpoints.<name> }}`, `{{ fixture.<name> }}`, `{{ matrix.* }}`, `{{ steps.<id>.<var> }}`, bare widget params |
 
 A suite file (`*.yaml` / `*.yml`) contains:
 
 - `apiVersion: smokey.dev/v1`, `kind: Suite`, `name` (lowercase kebab-case), optional `description`.
 - `include`: list of relative paths to `kind: SuiteFragment` files (containing only `apiVersion`, `kind`, `widgets:` and/or `scenarios:`), merged statically when the suite is loaded from its path ([ADR-0007](../adr.d/0007-suite-composition-repo-layout-and-widget-tiers.md)). Paths use `/`, stay inside the root suite's directory, and may not be absolute, contain `..`, be URLs or globs, or traverse symlinks. Fragments cannot `include:` further files or declare root-only keys. Root scenarios come first, then each fragment's in `include:` order; a widget name or scenario `id` declared in two files is an error naming both.
 - `defaults`: suite-wide `timeout_ms`, `retries`, HTTP `headers`, and typed `vars` applied beneath every profile.
-- `require_vars` (**Proposed**): variable names every profile must bind, checked by `smokey check`.
+- `require_vars`: variable names every profile must bind, checked by `smokey check`.
 - `profiles`: map of named environments (`local`, `staging`, `production`, ...):
-  - `endpoints` (**Proposed**): map of endpoint name -> base URL ([§3.2](#32-named-endpoints)).
+  - `endpoints`: map of endpoint name -> base URL ([§3.2](#32-named-endpoints)).
   - `vars`: typed configuration values (string, number, boolean, list, or map).
-  - `fixtures` (**Proposed**): typed per-environment test data (canary IDs, known records) referenced as `{{ fixture.<name> }}`.
+  - `fixtures`: typed per-environment test data (canary IDs, known records) referenced as `{{ fixture.<name> }}`.
   - `secrets`: secret name -> `env:VAR_NAME`, resolved at runtime and registered for redaction.
   - `timeout_ms`, `retries`: per-profile defaults.
-  - `run_setup` (**Proposed**): boolean, default `true`, gating suite `setup:` / `teardown:` for this profile ([§3.1](#31-suite-setup-fixtures-and-static-profile-parity)).
+  - `run_setup`: boolean, default `true`, gating suite `setup:` / `teardown:` for this profile ([§3.1](#31-suite-setup-fixtures-and-static-profile-parity)).
   - `lifecycle`: optional external environment lifecycle hook ([§6.2](#62-lifecycle-profile-block)).
-- `setup` / `teardown` (**Proposed**): suite-level step lists run once before / after all scenarios.
+- `setup` / `teardown`: suite-level step lists run once before / after all scenarios.
 - `widgets`: map of flat, reusable step templates. A widget declares its parameters explicitly in `params:` (a `null` default marks a parameter required) plus one step body (`http:` / `mcp:` / `exec:`, with optional `expect:` / `extract:` / `retries:` / `poll:` / `timeout_ms`). Inside the body, parameters are referenced bare (`{{ base_path }}`); dotted placeholders are resolved at runtime. Built-in widgets ship in the binary under the reserved `smokey-` prefix, which local widgets cannot use: `smokey-http-health` (`endpoint`, `path` default `/health/ready`; expects status 200 within 1000 ms), `smokey-http-json-get` (`endpoint`, `path`; expects status 200 and `content_type: application/json`), and `smokey-mcp-tools-list` (`endpoint`, `path` default `/mcp`; expects a JSON-RPC result with `$.result.tools`). A caller's `expect:` tightens or overrides a built-in's checks.
 - `scenarios`: ordered list. Each scenario has an `id`, optional `description` (used as its title), `tags`, and `matrix: { key: [v1, v2] }` (expanding into deterministic cases `<id>[k1=v1,k2=v2]`), and either a `steps:` chain (each step needs an `id`) or one inline step (whose `id` defaults to the scenario `id`). An optional `finally:` step runs best-effort cleanup after the chain.
 - Steps: exactly one of `use:` (+ `with:`), `http:`, `mcp:`, or `exec:`, plus optional `expect:` ([§5](#5-assertions)), `extract:` (`json:$.path`, `header:Name`, `regex:pattern`, `stdout`) bound to `{{ steps.<id>.<var> }}` for later steps in the same scenario, `poll:` or `retries:` (not both), and `timeout_ms`.
@@ -151,7 +151,7 @@ scenarios:
 
 Two bounded primitives cover non-instant behavior; a step declares at most one:
 
-- **`poll: { interval_ms, timeout_ms }`** (**Proposed**) is for asynchronous completion. It re-issues the same step every `interval_ms` until its standard `expect:` assertions all pass, or until `timeout_ms` elapses. Both fields are required and positive. A timeout fails the step with the last attempt's diagnostics and the full attempt history.
+- **`poll: { interval_ms, timeout_ms }`** is for asynchronous completion. It re-issues the same step every `interval_ms` until its standard `expect:` assertions all pass, or until `timeout_ms` elapses. Both fields are required and positive. A timeout fails the step with the last attempt's diagnostics and the full attempt history.
 - **`retries: { attempts, backoff_ms }`** (`RetryPolicy`) is for transient failures such as an intermittent HTTP 503. It can be set in `defaults`, a profile, a widget, or a step (most specific wins). It defaults to `attempts: 1`, so Smokey never retries unless a suite says so, and the backoff is fixed (no jitter). Each attempt is recorded.
 
 Extraction uses only the passing attempt. Neither primitive can branch, change the request, or loop unboundedly ([§2.1](#21-non-goals-anti-bloat-guardrail)).
