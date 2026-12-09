@@ -1,13 +1,41 @@
 # CI integrations
 
-Copy-paste recipes for running Smokey `v0.1.1` locally, in GitHub Actions, in Azure Pipelines, and from the OCI container. Every recipe pins a release; no `latest` tag is published. See [Install and CI](../README.md#install-and-ci-v011) for the package channels and how to verify them.
+Copy-paste recipes for installing, verifying, and running Smokey `v0.1.1` locally, in GitHub Actions, in Azure Pipelines, and from the OCI container. Every recipe pins a release; no `latest` tag is published.
 
-The recipes assume a suite at `smokey/suite.yaml` with a `local` profile (optionally driving an environment orchestrator through a [`lifecycle:` hook](specs/smokey.md#62-lifecycle-profile-block)) and a `staging` profile that reads its token from `env:SMOKEY_STAGING_TOKEN`, like the [README example](../README.md#example-suite).
+The recipes assume a suite at `smokey/suite.yaml` with a `local` profile (optionally driving a local stack CLI through a [`lifecycle:` hook](specs/smokey.md#62-lifecycle-profile-block)) and a `staging` profile that reads its token from `env:SMOKEY_STAGING_TOKEN`, as shown in [README.md](../README.md#run-it-against-staging).
 
+- [Install and verify](#install-and-verify)
 - [Local workflow](#local-workflow)
 - [GitHub Actions](#github-actions)
 - [Azure Pipelines](#azure-pipelines)
 - [OCI container](#oci-container)
+
+## Install and verify
+
+Versioned packages are published from tagged releases (currently [`v0.1.1`](https://github.com/monk-eee/smokey/releases/tag/v0.1.1)).
+
+| Channel | Artifact or entry point | Platforms & verification |
+| --- | --- | --- |
+| **Container image (GHCR)** | [`ghcr.io/monk-eee/smokey:0.1.1`](https://github.com/monk-eee/smokey/pkgs/container/smokey) | Multi-arch (`linux/amd64`, `linux/arm64`) distroless, non-root Azure Linux 3.0 image with BuildKit SBOM, provenance, and signed GitHub build provenance |
+| **Standalone release archives** | [GitHub Releases (`v0.1.1`)](https://github.com/monk-eee/smokey/releases/tag/v0.1.1) | 6 native targets: Linux (`x86_64`, `aarch64` `unknown-linux-gnu`), macOS (`x86_64`, `aarch64` `apple-darwin`), Windows (`x86_64`, `aarch64` `pc-windows-msvc`), plus `smokey.rb` Homebrew formula, `SHA256SUMS`, Cargo SPDX 2.3 SBOM (`smokey-0.1.1-cargo.spdx.json`), and signed build provenance |
+| **`cargo-binstall`** | `cargo binstall --git https://github.com/monk-eee/smokey smokey` | Installs the matching release archive via `[package.metadata.binstall]` in [Cargo.toml](../Cargo.toml) without compiling from source |
+| **GitHub Actions** | `uses: monk-eee/smokey@v0.1.1` ([action.yml](../action.yml)) | Downloads the pinned release, enforces `SHA256SUMS`, adds `smokey` to `PATH`, and optionally runs a suite with JUnit output (Linux, macOS, Windows) |
+| **Azure Pipelines** | [templates/ado/smokey.yml](../templates/ado/smokey.yml) | Steps template that installs the verified release, runs a suite with `--ci ado`, and publishes JUnit results |
+
+### Verify a published package
+
+```sh
+# Verify the multi-arch GHCR container image provenance
+gh attestation verify oci://ghcr.io/monk-eee/smokey:0.1.1 --repo monk-eee/smokey
+
+# Download, checksum, and verify a release archive
+gh release download v0.1.1 --repo monk-eee/smokey \
+  --pattern 'smokey-0.1.1-x86_64-unknown-linux-gnu.tar.gz' --pattern SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify smokey-0.1.1-x86_64-unknown-linux-gnu.tar.gz --repo monk-eee/smokey
+```
+
+On macOS, use `shasum -a 256 --check --ignore-missing SHA256SUMS`.
 
 ## Local workflow
 
