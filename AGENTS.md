@@ -8,7 +8,7 @@ Start with the [specification](docs/specs/smokey.md) and [ADR index](docs/adr.d/
 
 ## Shipped CLI (`v0.1.1`)
 
-`v0.1.1` is the active release line ([install and verify](README.md#install-and-ci-v011), [CI recipes](docs/integrations.md)). Its CLI surface is a public contract; change it only with an ADR or a spec update and an end-to-end test.
+`v0.1.1` is the active release line ([install and verify](docs/integrations.md#install-and-verify), [CI recipes](docs/integrations.md)). Its CLI surface is a public contract; change it only with an ADR or a spec update and an end-to-end test.
 
 | Command | Contract |
 | --- | --- |

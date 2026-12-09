@@ -1,44 +1,75 @@
 # Smokey
 
-<p align="center">
-  <img src="assets/smokey_logo.jpg" alt="Smokey mascot" width="360">
-</p>
+**Smokey** runs quick checks against your services to confirm they're up and behaving correctly. You write the checks once in YAML and run the same file on your laptop, against staging, or in your Azure Pipelines build.
 
-[![CI](https://github.com/monk-eee/smokey/actions/workflows/rust.yml/badge.svg?branch=main&event=push)](https://github.com/monk-eee/smokey/actions/workflows/rust.yml)
-[![Release](https://github.com/monk-eee/smokey/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/monk-eee/smokey/actions/workflows/release.yml)
-[![Release version](https://img.shields.io/github/v/release/monk-eee/smokey?label=release)](https://github.com/monk-eee/smokey/releases)
-[![GHCR](https://img.shields.io/badge/ghcr.io-monk--eee%2Fsmokey-blue?logo=docker&logoColor=white)](https://github.com/monk-eee/smokey/pkgs/container/smokey)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
+## Quick start
 
-**The environment orchestrator owns the stack; Smokey owns the verification.** Smokey is a standalone, single-binary Rust testing tool for **smoke tests**, **multi-step scenario tests**, and **verifiable proof receipts** across one or more endpoints. Write one declarative YAML suite and run it on your laptop, in Docker/Compose or ephemeral stacks, and in CI (GitHub Actions and Azure Pipelines) against `local`, `staging`, and `production`, with no separate CI scripts to maintain.
+```sh
+cargo binstall --git https://github.com/monk-eee/smokey smokey
+smokey init                                  # writes smokey/suite.yaml
+smokey run smokey/suite.yaml --profile local
+```
 
-[Install & CI](#install-and-ci-v011) | [CI integrations](docs/integrations.md) | [Specification](docs/specs/smokey.md) | [Architecture decisions](docs/adr.d/README.md) | [Onboarding](ONBOARDING.md) | [Contributing](CONTRIBUTING.md)
+A passing run prints each scenario and its timing:
 
-## What Smokey verifies
+```text
+smokey: suite 'my-service' (profile 'local')
+  PASS ready (14 ms)
+  PASS version (19 ms)
+2 scenarios: 2 passed, 0 failed (34 ms)
+```
 
-- **Smoke tests:** simple operational checks. Does the service start, does health respond, does a representative call work?
-- **Scenario tests:** multi-step behavioral flows across one or more services, for example `submit order -> bounded poll until processed -> retrieve artifact -> validate contents -> verify state transitions`.
-- **Proofs:** every run can write a deterministic, secret-redacted Proof Receipt (`--proof <path>`, `smokey.proof.v1`). It records the suite SHA-256, profile, target endpoint names and origins, Smokey version, timestamps, per-step outcomes, assertion checks, post-redaction body digests, poll/retry attempts, and the overall verdict, for use as CI or release evidence.
+When a check fails, Smokey exits `1` and tells you which step failed, what it expected, and what your service returned:
 
-## Design invariants
+```text
+smokey: suite 'my-service' (profile 'local')
+  PASS ready (12 ms)
+  FAIL version (21 ms)
+       step 'version' json_paths_present:$.version: expected present, observed <missing>
+2 scenarios: 1 passed, 1 failed (34 ms)
+```
 
-- **Black-box verification.** Smokey verifies what a running system does, not how its internal implementation works. Suites check observable behavior: wire contracts, state transitions visible through endpoints, latency, and failure recovery. They never inspect service databases, code internals, or an orchestrator's private state.
-- **One scenario model.** There is exactly one canonical `smokey.dev/v1` YAML syntax, implemented by [`src/core/schema.rs`](src/core/schema.rs), with no aliases or alternative spellings. CI parses every example and every documented suite, including the one below, through the same parser, so docs and examples can't drift from the schema.
+### Install
 
-## Why Smokey
+- **macOS and Linux:** `cargo binstall --git https://github.com/monk-eee/smokey smokey` (or download a native archive / `smokey.rb` from the [`v0.1.1` release](https://github.com/monk-eee/smokey/releases/tag/v0.1.1))
+- **Windows:** download `smokey-0.1.1-x86_64-pc-windows-msvc.zip` from the [`v0.1.1` release](https://github.com/monk-eee/smokey/releases/tag/v0.1.1) or run `cargo binstall --git https://github.com/monk-eee/smokey smokey`
+- **Container:** `docker run --rm --read-only -v "$PWD/smokey:/work/smokey:ro" -w /work ghcr.io/monk-eee/smokey:0.1.1 run smokey/suite.yaml --profile staging`
 
-- **Tests are YAML, not copy-pasted curl scripts.** Exercise HTTP endpoints, MCP servers (Streamable HTTP and stdio), and CLI commands with built-in assertions on status, JSON fields, headers, latency, and exit codes.
-- **Multiple endpoints are first-class.** Each profile names its endpoints (`api`, `catalog`, `orders`, `mcp`, ...), and steps target them with `endpoint:` + `path:`, so cross-service scenarios run unchanged in every environment. `smokey check` fails if any profile is missing an endpoint, fixture, or required variable that the suite uses.
-- **DRY, but YAML is not a programming language.** Reuse flat widgets, expand matrices, and chain steps by extracting values. There are no `if`/`else` branches, no general-purpose loops, and no scripting. Async work uses a bounded `poll:`, and transient failures use an explicit `retries:` policy.
-- **Isolated, deterministic, and explainable.** Scenarios share no state, `--shuffle` exposes hidden ordering dependencies, timeouts are explicit, and every failure reports `check`/`expected`/`observed` with secrets redacted.
-- **Discoverable and targetable.** `smokey list --suite smokey/suite.yaml --json` describes every expanded scenario offline. `smokey run --scenario <id>` or `--tag <tag>` runs exactly the selected scenarios, and a selection that matches nothing fails.
-- **Lints weak suites before they run.** `smokey lint <suite> [--json] [--deny-warnings]` flags status-only checks, hardcoded credentials, and unused declarations offline, without reading secrets; `--deny-warnings` exits `1` on any warning so CI can enforce it.
-- **Works with any environment orchestrator, or none.** An optional lifecycle hook can call your orchestrator's CLI to bring a stack up, discover its endpoints, run the suite, and tear it down. Smokey can also run inside an orchestrator as a container that emits a `{"passed":[...]}` summary.
-- **CI-native in GitHub Actions and Azure Pipelines.** Smokey emits JUnit XML, Azure Pipelines `##vso[task.logissue]` errors, GitHub Actions annotations, and proof receipts, and redacts secrets in every one of them.
+All releases are signed. See [Install and verify](docs/integrations.md#install-and-verify) for every package channel and verification command.
 
-## Example suite
+## Smoke test your service locally
 
-Two smoke checks share one widget. A chained scenario submits an order, polls within a bounded budget until it's processed, then verifies the result through an MCP server. Locally, a [`lifecycle:` profile hook](docs/specs/smokey.md#62-lifecycle-profile-block) discovers the `orders` and `mcp` endpoints; in `staging` the profile names them.
+Start with one health check in `smokey/suite.yaml`:
+
+```yaml
+apiVersion: smokey.dev/v1
+kind: Suite
+name: orders-smoke
+
+profiles:
+  local:
+    endpoints: { orders: http://127.0.0.1:8080 }
+
+scenarios:
+  - id: orders-health
+    http: { endpoint: orders, path: /health/ready }
+    expect: { status: 200, max_latency_ms: 1000 }
+```
+
+Validate the file before you hit a live service:
+
+```sh
+smokey check smokey/suite.yaml                 # checks syntax and every profile offline
+smokey lint smokey/suite.yaml --deny-warnings  # flags weak checks, hardcoded tokens, unused keys
+smokey list smokey/suite.yaml                  # lists every expanded scenario without running it
+smokey run smokey/suite.yaml --profile local
+```
+
+`smokey check`, `smokey lint`, and `smokey list` work offline and never read your secret environment variables.
+
+## Run it against staging
+
+Add a `staging` profile to the same file and keep tokens in environment variables with `env:`:
 
 ```yaml
 apiVersion: smokey.dev/v1
@@ -49,21 +80,46 @@ defaults:
   headers: { Authorization: "Bearer {{ secrets.api_token }}" }
 
 profiles:
-  local:                        # orders and mcp endpoints discovered from the orchestrator
+  local:
+    endpoints: { orders: http://127.0.0.1:8080 }
     secrets: { api_token: "env:SMOKEY_LOCAL_TOKEN" }
-    fixtures: { sku: demo-001 }
-    lifecycle:
-      command: stackctl
-      up: [up, --json]
-      down: [down]
-      teardown: true
+  staging:
+    endpoints: { orders: https://orders.staging.example.com }
+    secrets: { api_token: "env:SMOKEY_STAGING_TOKEN" }
+    timeout_ms: 15000
+
+scenarios:
+  - id: orders-health
+    http: { endpoint: orders, path: /health/ready }
+    expect: { status: 200, max_latency_ms: 1000 }
+```
+
+Run the same checks against staging:
+
+```sh
+smokey run smokey/suite.yaml --profile staging
+```
+
+If `staging` is missing an endpoint, fixture, or variable that a scenario uses, `smokey check smokey/suite.yaml` fails before anything runs.
+
+### Remove repetition with a widget
+
+When several endpoints share the same check, move it into `widgets:` and reuse it with `use:`:
+
+```yaml
+apiVersion: smokey.dev/v1
+kind: Suite
+name: orders-smoke
+
+profiles:
+  local:
+    endpoints:
+      orders: http://127.0.0.1:8080
+      mcp: http://127.0.0.1:8081
   staging:
     endpoints:
       orders: https://orders.staging.example.com
       mcp: https://mcp.staging.example.com
-    secrets: { api_token: "env:SMOKEY_STAGING_TOKEN" }
-    fixtures: { sku: canary-001 }
-    timeout_ms: 15000
 
 widgets:
   health-check:
@@ -73,15 +129,37 @@ widgets:
 
 scenarios:
   - id: orders-health
-    tags: [smoke, probe]
+    tags: [smoke]
     use: health-check
     with: { target: orders }
-
   - id: mcp-health
-    tags: [smoke, probe]
+    tags: [smoke]
     use: health-check
     with: { target: mcp }
+```
 
+### Chain steps across HTTP and MCP
+
+A scenario can extract values from one response and pass them to the next step. Use `retries:` for brief hiccups and `poll:` to wait for async work to finish within a timeout:
+
+```yaml
+apiVersion: smokey.dev/v1
+kind: Suite
+name: orders-flow
+
+profiles:
+  local:
+    endpoints:
+      orders: http://127.0.0.1:8080
+      mcp: http://127.0.0.1:8081
+    fixtures: { sku: demo-001 }
+  staging:
+    endpoints:
+      orders: https://orders.staging.example.com
+      mcp: https://mcp.staging.example.com
+    fixtures: { sku: canary-001 }
+
+scenarios:
   - id: order-then-search
     description: Submitted order becomes searchable through MCP
     tags: [scenario]
@@ -115,66 +193,107 @@ scenarios:
           json_contains: { "$.result.content": "{{ steps.submit.order_id }}" }
 ```
 
-Run it with `smokey run smokey/suite.yaml --profile staging --junit results.xml --proof proof.json`, or scaffold a new starter suite in any repository with `smokey init`.
+Smokey also supports `exec:` steps for CLI commands and `matrix:` to expand one scenario across multiple inputs. See the [specification](docs/specs/smokey.md) for the full schema.
 
-## Install and CI (`v0.1.1`)
+## Start your stack first
 
-Versioned packages are published from tagged releases (currently [`v0.1.1`](https://github.com/monk-eee/smokey/releases/tag/v0.1.1)). No `latest` container tag is published; pin a version.
+Add a `lifecycle:` block to your `local` profile to start your local stack, read the discovered endpoint URLs, and tear the stack down after the run:
 
-| Channel | Artifact or entry point | Platforms & verification |
-| --- | --- | --- |
-| **Container image (GHCR)** | [`ghcr.io/monk-eee/smokey:0.1.1`](https://github.com/monk-eee/smokey/pkgs/container/smokey) | Multi-arch (`linux/amd64`, `linux/arm64`) distroless, non-root Azure Linux 3.0 image with BuildKit SBOM, provenance, and signed GitHub build provenance |
-| **Standalone release archives** | [GitHub Releases (`v0.1.1`)](https://github.com/monk-eee/smokey/releases/tag/v0.1.1) | 6 native targets: Linux (`x86_64`, `aarch64` `unknown-linux-gnu`), macOS (`x86_64`, `aarch64` `apple-darwin`), Windows (`x86_64`, `aarch64` `pc-windows-msvc`), plus `smokey.rb` Homebrew formula, `SHA256SUMS`, Cargo SPDX 2.3 SBOM (`smokey-0.1.1-cargo.spdx.json`), and signed build provenance |
-| **`cargo-binstall`** | `cargo binstall --git https://github.com/monk-eee/smokey smokey` | Installs the matching release archive via `[package.metadata.binstall]` in [Cargo.toml](Cargo.toml) without compiling from source |
-| **GitHub Actions** | `uses: monk-eee/smokey@v0.1.1` ([action.yml](action.yml)) | Downloads the pinned release, enforces `SHA256SUMS`, adds `smokey` to `PATH`, and optionally runs a suite with JUnit output (Linux, macOS, Windows) |
-| **Azure Pipelines** | [templates/ado/smokey.yml](templates/ado/smokey.yml) | Steps template that installs the verified release, runs a suite with `--ci ado`, and publishes JUnit results |
+```yaml
+apiVersion: smokey.dev/v1
+kind: Suite
+name: orders-lifecycle
 
-Copy-paste recipes for each channel are in [CI integrations](docs/integrations.md).
+profiles:
+  local:
+    lifecycle:
+      command: stackctl
+      up: [up, --json]
+      down: [down]
+      teardown: true
+  staging:
+    endpoints: { orders: https://orders.staging.example.com }
 
-### Verify a published package
-
-```sh
-# Verify the multi-arch GHCR container image provenance
-gh attestation verify oci://ghcr.io/monk-eee/smokey:0.1.1 --repo monk-eee/smokey
-
-# Download, checksum, and verify a release archive
-gh release download v0.1.1 --repo monk-eee/smokey \
-  --pattern 'smokey-0.1.1-x86_64-unknown-linux-gnu.tar.gz' --pattern SHA256SUMS
-sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify smokey-0.1.1-x86_64-unknown-linux-gnu.tar.gz --repo monk-eee/smokey
+scenarios:
+  - id: orders-health
+    http: { endpoint: orders, path: /health/ready }
+    expect: { status: 200 }
 ```
 
-On macOS, use `shasum -a 256 --check --ignore-missing SHA256SUMS`.
+Smokey tears the stack down even when a scenario fails. See [lifecycle hooks in the spec](docs/specs/smokey.md#62-lifecycle-profile-block) for the JSON envelope format.
 
-## Build from source
+## Add it to an Azure Pipelines PR build
 
-```sh
-cargo fmt --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
-cargo run --locked -- --help
+Reference [templates/ado/smokey.yml](templates/ado/smokey.yml) from your pipeline. It installs the verified `v0.1.1` binary, runs `smokey run --ci ado` so failures show up as pipeline errors, and publishes JUnit results even if a test fails:
+
+```yaml
+trigger: none
+pr:
+  branches:
+    include: [main]
+
+pool:
+  vmImage: ubuntu-latest
+
+resources:
+  repositories:
+    - repository: smokey
+      type: github
+      name: monk-eee/smokey
+      ref: refs/tags/v0.1.1
+      endpoint: github-connection   # your GitHub service connection
+
+steps:
+  - checkout: self
+  - script: echo "Install your local stack CLI here"
+    displayName: Install stack CLI
+  - template: templates/ado/smokey.yml@smokey
+    parameters:
+      version: v0.1.1
+      suite: smokey/suite.yaml
+      profile: local
+      extraArgs: [--proof, smokey.proof.json]
+  - task: PublishPipelineArtifact@1
+    displayName: Publish run report
+    condition: succeededOrFailed()
+    inputs:
+      targetPath: smokey.proof.json
+      artifact: smokey-proof-pr
 ```
 
-## Architecture & layout
+See [CI integrations](docs/integrations.md) for post-deploy staging and production ADO stages (with secret variable mapping), GitHub Actions (`uses: monk-eee/smokey@v0.1.1`), and Docker usage.
 
-Smokey ships as a single modular Rust crate (`smokey`, [ADR-0002](docs/adr.d/0002-single-crate-modular-architecture.md)) with strict internal module boundaries:
+## Find out why a test failed
 
-| Module | Responsibility |
-| --- | --- |
-| [src/core/](src/core) | YAML suite schema, include/widget/matrix expansion, profiles with named endpoints, secret redaction, isolated chained scenario runner with bounded `poll:` / `retries:`, assertion engine, list/proof/JUnit/CI reporters |
-| [src/drivers/http.rs](src/drivers/http.rs) | HTTP protocol driver |
-| [src/drivers/mcp.rs](src/drivers/mcp.rs) | MCP JSON-RPC 2.0 driver (Streamable HTTP + SSE + stdio) |
-| [src/drivers/exec.rs](src/drivers/exec.rs) | CLI command execution driver |
-| [src/drivers/](src/drivers) | Optional environment lifecycle driver (external orchestrator CLI bring-up, endpoint discovery, teardown) |
-| [src/main.rs](src/main.rs) | CLI entry point (`check`, `list`, `lint`, `run`, `init`, `doctor`) and driver/reporter wiring |
+Re-run one failing scenario or tag instead of the whole file:
 
-## CI and release pipelines
+```sh
+smokey run smokey/suite.yaml --profile local --scenario order-then-search
+smokey run smokey/suite.yaml --profile local --tag smoke
+```
 
-| Workflow | Trigger | What it verifies |
-| --- | --- | --- |
-| [Rust CI](.github/workflows/rust.yml) | PRs, pushes to `main`, release gate | Docs & ADR index audit, module-boundary & line-cap audit, Python tooling tests, `cargo fmt`, `cargo clippy -D warnings`, full tests on Linux/macOS/Windows, LLVM coverage, and `cargo-deny` |
-| [PR Hygiene](.github/workflows/pr-hygiene.yml) | PR open/edit/reopen/sync | Rejects unticked `- [ ]` checklist items in PR descriptions |
-| [Release](.github/workflows/release.yml) | `v*` tags, manual `workflow_dispatch` preview | Runs full Rust CI gate, validates curated changelog notes, builds 6 native archives with `SHA256SUMS` and Cargo SPDX SBOM, and builds the multi-arch distroless Azure Linux 3.0 OCI image |
+Save a JSON report of every check, expected and observed value, retry/poll attempt, endpoint origin, and response body hash:
+
+```sh
+smokey run smokey/suite.yaml --profile local --proof proof.json
+```
+
+Tests don't share state, so you can run them in any order. Randomize the order to catch hidden dependencies, then replay the printed seed if something breaks:
+
+```sh
+smokey run smokey/suite.yaml --profile local --shuffle
+smokey run smokey/suite.yaml --profile local --seed 42
+```
+
+Values loaded through `secrets:` are redacted before they reach console output, JUnit XML, Azure Pipelines errors, GitHub annotations, or `--proof` JSON.
+
+## More documentation
+
+- [Install and verify](docs/integrations.md#install-and-verify) — all release channels, Homebrew formula, container image, and signature verification
+- [CI integrations](docs/integrations.md) — Azure Pipelines post-deploy stages, GitHub Actions, and container recipes
+- [Specification](docs/specs/smokey.md) — full `smokey.dev/v1` schema, assertions, extractors, and design invariants
+- [Contributing](CONTRIBUTING.md) — build from source, code layout, CI workflows, and PR checks
+- [Onboarding](ONBOARDING.md) and [Architecture decisions](docs/adr.d/README.md)
 
 ## License
 
